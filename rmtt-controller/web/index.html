@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>RMTT 控制台 · RoboMaster TT / Tello</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<header id="topbar">
+  <div class="brand">
+    <span class="logo">▲</span>
+    <span class="title">RMTT 控制台</span>
+    <span class="sub">RoboMaster TT · Tello EDU</span>
+  </div>
+  <div class="conn">
+    <span id="wifi-pill" class="pill" title="电脑当前 WiFi">WiFi: --</span>
+    <span id="conn-pill" class="pill off">未连接无人机</span>
+    <button id="btn-connect" class="btn primary">连接无人机</button>
+    <button id="btn-disconnect" class="btn danger-ghost">断开</button>
+  </div>
+</header>
+
+<main id="layout">
+
+  <!-- 左列: 视频 + 遥测 -->
+  <section class="col-left">
+    <div class="panel video-panel">
+      <div class="panel-head">
+        <span>实时画面</span>
+        <div class="row gap">
+          <span id="fps-badge" class="badge">-- fps</span>
+          <button id="btn-streamon"  class="btn small">开启图传</button>
+          <button id="btn-streamoff" class="btn small ghost">关闭图传</button>
+          <button id="btn-snap" class="btn small ghost">截图</button>
+        </div>
+      </div>
+      <div id="video-wrap"><img id="video" alt="等待视频流…" hidden><div id="video-placeholder">点击「连接无人机」→「开启图传」</div></div>
+      <canvas id="snap-canvas" hidden></canvas>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><span>飞行遥测</span><span id="state-age" class="badge">无数据</span></div>
+      <div class="telemetry-grid">
+        <div class="tele wide">
+          <label>电量</label>
+          <div class="battery"><div id="bat-bar"></div></div>
+          <b id="t-bat">--%</b>
+        </div>
+        <div class="tele"><label>高度 h</label><b id="t-h">--</b><i>dm</i></div>
+        <div class="tele"><label>TOF 距离</label><b id="t-tof">--</b><i>mm</i></div>
+        <div class="tele"><label>飞行时间</label><b id="t-time">--</b><i>s</i></div>
+        <div class="tele"><label>俯仰 pitch</label><b id="t-pitch">--</b><i>°</i></div>
+        <div class="tele"><label>横滚 roll</label><b id="t-roll">--</b><i>°</i></div>
+        <div class="tele"><label>偏航 yaw</label><b id="t-yaw">--</b><i>°</i></div>
+        <div class="tele"><label>气压 baro</label><b id="t-baro">--</b><i>kPa</i></div>
+        <div class="tele"><label>温度</label><b id="t-temp">--</b><i>℃</i></div>
+        <div class="tele"><label>信号 wifi</label><b id="t-wifi">--</b><i>dBm</i></div>
+        <div class="tele"><label>速度 vgx/y/z</label><b id="t-vg">--</b><i>cm/s</i></div>
+        <div class="tele"><label>IMU agx/y/z</label><b id="t-ag">--</b></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 右列: 摇杆 + 飞行操作 -->
+  <section class="col-right">
+    <div class="panel sticks-panel">
+      <div class="panel-head"><span>飞行摇杆</span><span class="badge">键盘可用</span></div>
+      <div class="sticks-row">
+        <div class="stick-block">
+          <div class="stick" id="stick-l"><div class="knob"></div></div>
+          <label>左 · 油门 c / 偏航 d<br><code>W S · A D</code></label>
+        </div>
+        <div class="mid-actions">
+          <button id="btn-takeoff" class="btn go big">⬆ 起飞</button>
+          <button id="btn-land" class="btn warn big">⬇ 降落</button>
+          <button id="btn-emergency" class="btn stop big">✖ 急停</button>
+          <div class="speed-box">
+            <label>速度 <b id="speed-val">50</b> cm/s</label>
+            <input type="range" id="speed" min="10" max="100" value="50" step="5">
+            <button id="btn-speed-set" class="btn small">设定</button>
+          </div>
+        </div>
+        <div class="stick-block">
+          <div class="stick" id="stick-r"><div class="knob"></div></div>
+          <label>右 · 前后 b / 左右 a<br><code>↑ ↓ · ← →</code></label>
+        </div>
+      </div>
+      <div class="flips-row">
+        <span class="lbl">翻转:</span>
+        <button class="btn small flip" data-flip="f">前翻</button>
+        <button class="btn small flip" data-flip="b">后翻</button>
+        <button class="btn small flip" data-flip="l">左翻</button>
+        <button class="btn small flip" data-flip="r">右翻</button>
+        <span class="sep"></span>
+        <button class="btn small" data-cmd="bounce">弹跳 bounce</button>
+        <button class="btn small" data-cmd="palm land">掌上降落</button>
+        <button class="btn small" data-cmd="reboot">重启 drone</button>
+      </div>
+      <p class="hint">快捷键: <code>Enter</code> 起飞 · <code>Backspace</code> 降落 · <code>X</code> 急停 · <code>Space</code> 摇杆回中 · 方向键/WASD 移动</p>
+    </div>
+  </section>
+
+  <!-- 底部: 标签页 -->
+  <section class="col-bottom">
+    <nav class="tabs">
+      <button class="tab active" data-tab="console">命令控制台</button>
+      <button class="tab" data-tab="rmtt">RMTT 灯光 / 点阵</button>
+      <button class="tab" data-tab="wifi">WiFi 管理</button>
+      <button class="tab" data-tab="help">使用说明</button>
+    </nav>
+
+    <div id="tab-console" class="tab-body active">
+      <div id="cmd-log"></div>
+      <form id="cmd-form" autocomplete="off">
+        <span class="prompt">&gt;</span>
+        <input id="cmd-input" placeholder="输入 SDK 指令，如 takeoff / battery? / EXT led 3 255 0 0 …（回车发送）" maxlength="120">
+        <button class="btn primary">发送</button>
+      </form>
+    </div>
+
+    <div id="tab-rmtt" class="tab-body">
+      <div class="rmtt-cols">
+        <div class="rmtt-box">
+          <h4>顶部 LED 灯环</h4>
+          <div class="row gap wrap">
+            <select id="led-mode">
+              <option value="0">0 熄灭</option>
+              <option value="1" selected>1 常亮</option>
+              <option value="2">2 闪烁</option>
+              <option value="3">3 呼吸</option>
+            </select>
+            <input type="color" id="led-color" value="#00ff88">
+            <button id="btn-led-send" class="btn small primary">发送 EXT led</button>
+          </div>
+          <p class="hint">指令模板: <code>EXT led &lt;mode&gt; &lt;r&gt; &lt;g&gt; &lt;b&gt;</code></p>
+        </div>
+
+        <div class="rmtt-box">
+          <h4>8×8 点阵屏</h4>
+          <div class="row gap wrap">
+            <input id="mled-text" placeholder="显示文字" maxlength="20">
+            <button id="btn-mled-scroll" class="btn small">滚动 s</button>
+            <button id="btn-mled-static" class="btn small">静态 sl</button>
+          </div>
+          <div class="row gap wrap" style="margin-top:6px">
+            <span class="lbl">预设:</span>
+            <select id="mled-preset">
+              <option value="">选择图案…</option>
+              <option value="0">0</option><option value="1">1</option><option value="2">2</option>
+              <option value="3">3</option><option value="4">4</option><option value="5">5</option>
+              <option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option>
+            </select>
+            <button id="btn-mled-preset" class="btn small">显示预设 p</button>
+            <button id="btn-mled-clear" class="btn small ghost">清屏 c</button>
+          </div>
+          <div id="pixel-painter" title="点击绘制，再次发送时逐点下发"></div>
+          <div class="row gap" style="margin-top:6px">
+            <button id="btn-pixels-send" class="btn small primary">下发绘制的点阵</button>
+            <button id="btn-pixels-clear" class="btn small ghost">清空绘制</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="tab-wifi" class="tab-body">
+      <div class="rmtt-cols">
+        <div class="rmtt-box">
+          <h4>① 电脑接入无人机 WiFi</h4>
+          <div class="row gap">
+            <button id="btn-wifi-scan" class="btn small primary">扫描周边网络</button>
+            <span id="wifi-current" class="badge">当前: --</span>
+          </div>
+          <ul id="wifi-list" class="wifi-list"></ul>
+          <p class="hint">自动识别 RMTT-* / TELLO-* 开放网络并一键连接。</p>
+        </div>
+        <div class="rmtt-box">
+          <h4>② 修改无人机自身热点</h4>
+          <div class="row gap wrap">
+            <input id="ap-ssid" placeholder="新 SSID" maxlength="32">
+            <input id="ap-pass" placeholder="新密码 ≥8位" maxlength="32">
+          </div>
+          <div class="row gap" style="margin-top:8px">
+            <button id="btn-ap-set" class="btn small warn">写入 AP 模式(ap)</button>
+            <button id="btn-wifi-set" class="btn small warn">写入 STA 模式(wifi)</button>
+          </div>
+          <p class="hint"><code>wifi</code>=改热点名后无人机重启为普通模式；<code>ap</code>=变为可接入路由器的中继模式。改完需重连！</p>
+        </div>
+      </div>
+    </div>
+
+    <div id="tab-help" class="tab-body">
+      <div class="help">
+        <h4>快速上手</h4>
+        <ol>
+          <li>开机 RoboMaster TT / Tello，等待灯光闪烁完成；</li>
+          <li>「WiFi 管理」页扫描并一键连接 <code>RMTT-xxxxxx</code> 热点（或系统里手动连）；</li>
+          <li>右上角「连接无人机」—— 自动发送 <code>command</code> 握手并读取 SDK 版本 / SN / 电量；</li>
+          <li>「开启图传」拉起 H.264 视频流（UDP 11111）；</li>
+          <li>起飞前确认：电量充足、室内空旷、螺旋桨已装好。</li>
+        </ol>
+        <h4>安全须知</h4>
+        <ul>
+          <li>随时可以按红色 <b>急停</b>（emergency 会直接停桨坠落，仅在紧急时用）；</li>
+          <li>网页关闭 / 断线时会自动把摇杆归零，但不会自动降落——请先降落再离开；</li>
+          <li>电量 &lt; 20% 请立即返航降落。</li>
+        </ul>
+        <h4>协议端口</h4>
+        <ul>
+          <li>命令 UDP <code>8889</code> · 状态 UDP <code>8890</code> · 视频 H.264 UDP <code>11111</code></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

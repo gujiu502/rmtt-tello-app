@@ -1,0 +1,6 @@
+fastapi>=0.110
+uvicorn>=0.29
+pydantic>=2.0
+numpy>=1.26
+opencv-python>=4.8
+av>=12.0

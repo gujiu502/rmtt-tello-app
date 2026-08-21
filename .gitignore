@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.pyc
+
+# Android 构建产物
+rmtt-app/app/src/main/build/
+rmtt-app/.gradle/
+rmtt-app/build/
+*.keystore
+
+# 中间 APK（只保留根目录最终产物）
+rmtt-app/**/*.apk
+
+# 参考素材（第三方截图不入库）
+ref-ui.png
+analyze_ref.py
+
+# 系统杂项
+Thumbs.db
+.DS_Store
