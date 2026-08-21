@@ -239,50 +239,186 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ---------------------------------------------------------- 主界面
+    // ---------------------------------------------------------- 主界面（自写绝对定位引擎）
+
+    private interface HudPos { void place(View v, int W, int H); }
+    private final List<Object[]> hudKids = new ArrayList<>();
+
+    private void addHud(View v, int wPx, int hPx, HudPos pos) {
+        hudKids.add(new Object[]{v, wPx, hPx, pos});
+    }
+
+    /** 手写绝对定位容器：不经过系统 gravity/measure，直接按像素钉位置 */
+    private class HudLayout extends ViewGroup {
+        HudLayout(android.content.Context c) { super(c); }
+
+        @Override protected void onMeasure(int wm, int hm) {
+            int W = MeasureSpec.getSize(wm), H = MeasureSpec.getSize(hm);
+            for (Object[] k : hudKids) {
+                View v = (View) k[0];
+                int w = (Integer) k[1], h = (Integer) k[2];
+                if (w < 0) w = W;
+                if (h < 0) h = H;
+                v.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
+            }
+            setMeasuredDimension(W, H);
+        }
+
+        @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            int W = r - l, H = b - t;
+            for (Object[] k : hudKids) {
+                ((HudPos) k[3]).place((View) k[0], W, H);
+            }
+        }
+    }
 
     private void buildUi() {
-        FrameLayout root = new FrameLayout(this);
+        hudKids.clear();
+        HudLayout root = new HudLayout(this);
         root.setBackgroundColor(0xFF101216);
 
-        // 视频层
+        // 视频层铺满
         surface = new SurfaceView(this);
-        root.addView(surface, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(surface);
+        addHud(surface, -1, -1, (v, W, H) -> v.layout(0, 0, W, H));
 
-        // ===== 底部操作区 =====
-        FrameLayout bottomBar = new FrameLayout(this);
-        int stick = dp(150);
+        // ===== 顶栏左侧按钮序列 =====
+        String[] tlNames = {"说明", "翻转", "弹跳", "掌上降落", "更多"};
+        int[] tlW = {dp(62), dp(62), dp(62), dp(98), dp(62)};
+        Runnable[] tlAct = {this::showHelp, this::showFlipMenu,
+                () -> { Logger.i("fly", "bounce"); tello.commandAsync("bounce"); },
+                () -> doLand("palm land"), this::showMoreMenu};
+        int cur = dp(8);
+        for (int i = 0; i < tlNames.length; i++) {
+            final int x = cur, w = tlW[i];
+            TextView btn = hudButton(tlNames[i], tlAct[i]);
+            root.addView(btn);
+            addHud(btn, w, dp(38), (v, W, H) ->
+                    v.layout(x, dp(8), x + w, dp(46)));
+            cur += w + dp(6);
+        }
 
+        // ===== 顶栏右侧：版本徽标 / 连接 / 电池 =====
+        TextView ver = new TextView(this);
+        ver.setText("v" + Updater.VERSION_NAME);
+        ver.setTextColor(0xFFFFD54A);
+        ver.setTypeface(Typeface.DEFAULT_BOLD);
+        ver.setTextSize(16f);
+        ver.setGravity(Gravity.CENTER);
+        root.addView(ver);
+        addHud(ver, dp(58), dp(24), (v, W, H) -> {
+            int x = W - dp(8) - dp(88) - dp(6) - dp(92) - dp(6) - dp(58);
+            v.layout(Math.max(dp(300), x), dp(15), Math.max(dp(358), x + dp(58)), dp(39));
+        });
+
+        connPill = hudButton("未连接", 0xFF7A1F27, () -> { if (!tello.connected) tello.connect(); });
+        root.addView(connPill);
+        addHud(connPill, dp(92), dp(38), (v, W, H) -> {
+            int x = W - dp(8) - dp(88) - dp(6) - dp(92);
+            v.layout(Math.max(dp(364), x), dp(8), Math.max(dp(456), x + dp(92)), dp(46));
+        });
+
+        batteryView = new BatteryView(this);
+        batteryView.setOnClickListener(v -> showTelemetry());
+        root.addView(batteryView);
+        addHud(batteryView, dp(88), dp(26), (v, W, H) -> {
+            int x = W - dp(8) - dp(88);
+            v.layout(x, dp(14), x + dp(88), dp(40));
+        });
+
+        // ===== 左功能栏 =====
+        streamBtn = hudButton("图传开", this::toggleStream);
+        root.addView(streamBtn);
+        addHud(streamBtn, dp(80), dp(38), (v, W, H) ->
+                v.layout(dp(6), dp(54), dp(86), dp(92)));
+
+        camBtn = hudButton(camLabel(), this::toggleCam);
+        root.addView(camBtn);
+        addHud(camBtn, dp(80), dp(38), (v, W, H) ->
+                v.layout(dp(6), dp(100), dp(86), dp(138)));
+
+        TextView albumBtn = hudButton("相册", this::showAlbum);
+        root.addView(albumBtn);
+        addHud(albumBtn, dp(80), dp(38), (v, W, H) ->
+                v.layout(dp(6), dp(146), dp(86), dp(184)));
+
+        TextView lightBtn = hudButton("灯效", this::showLightPanel);
+        root.addView(lightBtn);
+        addHud(lightBtn, dp(80), dp(38), (v, W, H) ->
+                v.layout(dp(6), dp(192), dp(86), dp(230)));
+
+        TextView consoleBtn = hudButton("控制台", this::showConsole);
+        root.addView(consoleBtn);
+        addHud(consoleBtn, dp(80), dp(38), (v, W, H) ->
+                v.layout(dp(6), dp(238), dp(86), dp(276)));
+
+        // ===== 右功能栏（姿态仪左侧，避开右下摇杆）=====
+        speedBtn = hudButton(speedLabel(), this::showSpeedDialog);
+        root.addView(speedBtn);
+        addHud(speedBtn, dp(84), dp(38), (v, W, H) -> {
+            int x = W - dp(216);
+            v.layout(x, dp(54), x + dp(84), dp(92));
+        });
+
+        TextView photoBtn = hudButton("拍照", this::takePhoto);
+        root.addView(photoBtn);
+        addHud(photoBtn, dp(84), dp(38), (v, W, H) -> {
+            int x = W - dp(216);
+            v.layout(x, dp(100), x + dp(84), dp(138));
+        });
+
+        recordBtn = hudButton("录像", this::toggleRecord);
+        root.addView(recordBtn);
+        addHud(recordBtn, dp(84), dp(38), (v, W, H) -> {
+            int x = W - dp(216);
+            v.layout(x, dp(146), x + dp(84), dp(184));
+        });
+
+        // ===== 底部：双摇杆 + 中央飞行键 =====
+        int S = dp(148);
         JoystickView leftStick = new JoystickView(this, "油门", "偏航",
-                (x, y) -> applyStick(x, y, true));
-        bottomBar.addView(leftStick,
-                fp(stick, stick, Gravity.BOTTOM | Gravity.LEFT, dp(14), 0, 0, dp(10)));
+                (x2, y2) -> applyStick(x2, y2, true));
+        root.addView(leftStick);
+        addHud(leftStick, S, S, (v, W, H) ->
+                v.layout(dp(14), H - S - dp(8), dp(14) + S, H - dp(8)));
 
         JoystickView rightStick = new JoystickView(this, "", "前后左右",
-                (x, y) -> applyStick(x, y, false));
-        bottomBar.addView(rightStick,
-                fp(stick, stick, Gravity.BOTTOM | Gravity.RIGHT, 0, 0, dp(14), dp(10)));
+                (x2, y2) -> applyStick(x2, y2, false));
+        root.addView(rightStick);
+        addHud(rightStick, S, S, (v, W, H) ->
+                v.layout(W - dp(14) - S, H - S - dp(8), W - dp(14), H - dp(8)));
 
-        LinearLayout center = new LinearLayout(this);
-        center.setOrientation(LinearLayout.VERTICAL);
-        center.setGravity(Gravity.CENTER_HORIZONTAL);
         takeoffBtn = hudButton("一键起飞", 0xFF157A55, this::toggleTakeoff);
-        center.addView(takeoffBtn, new LinearLayout.LayoutParams(dp(128), dp(42)));
-        center.addView(space(dp(6)));
-        center.addView(hudButton("Stop悬停", 0xFF454545, () -> {
+        root.addView(takeoffBtn);
+        addHud(takeoffBtn, dp(136), dp(42), (v, W, H) -> {
+            int cx = W / 2 - dp(68);
+            v.layout(cx, H - dp(194), cx + dp(136), H - dp(152));
+        });
+
+        TextView stopBtn = hudButton("Stop悬停", 0xFF454545, () -> {
             tello.zeroRc();
             Logger.i("fly", "stop");
             tello.commandAsync("stop");
-        }), new LinearLayout.LayoutParams(dp(128), dp(36)));
-        center.addView(space(dp(6)));
-        center.addView(hudButton("紧急停止", 0xFFC62828, () -> {
+        });
+        root.addView(stopBtn);
+        addHud(stopBtn, dp(136), dp(36), (v, W, H) -> {
+            int cx = W / 2 - dp(68);
+            v.layout(cx, H - dp(146), cx + dp(136), H - dp(110));
+        });
+
+        TextView emergencyBtn = hudButton("紧急停止", 0xFFC62828, () -> {
             Logger.i("fly", "EMERGENCY");
             tello.flying = false;
             if (takeoffBtn != null) takeoffBtn.setText("一键起飞");
             tello.commandAsync("emergency");
-        }), new LinearLayout.LayoutParams(dp(128), dp(44)));
-        center.addView(space(dp(6)));
+        });
+        root.addView(emergencyBtn);
+        addHud(emergencyBtn, dp(136), dp(44), (v, W, H) -> {
+            int cx = W / 2 - dp(68);
+            v.layout(cx, H - dp(104), cx + dp(136), H - dp(60));
+        });
+
         armBtn = hudButton("操控:开", 0xFF157A55, () -> {
             tello.armed = !tello.armed;
             armBtn.setText(tello.armed ? "操控:开" : "操控:关");
@@ -293,97 +429,36 @@ public class MainActivity extends Activity {
             armBtn.setBackground(gd);
             if (!tello.armed) tello.zeroRc();
         });
-        center.addView(armBtn, new LinearLayout.LayoutParams(dp(128), dp(34)));
-        bottomBar.addView(center,
-                fp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                        Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM, 0, 0, 0, dp(4)));
-
-        root.addView(bottomBar, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(196), Gravity.BOTTOM));
-
-        // ===== 顶栏（含版本徽标）=====
-        LinearLayout top = new LinearLayout(this);
-        top.setOrientation(LinearLayout.HORIZONTAL);
-        top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setBackgroundColor(0xF2000000);
-        top.setPadding(dp(8), dp(4), dp(8), dp(4));
-        top.addView(hudButton("说明", this::showHelp));
-        top.addView(space(dp(6)));
-        top.addView(hudButton("翻转", this::showFlipMenu));
-        top.addView(space(dp(6)));
-        top.addView(hudButton("弹跳", () -> { Logger.i("fly", "bounce"); tello.commandAsync("bounce"); }));
-        top.addView(space(dp(6)));
-        top.addView(hudButton("掌上降落", () -> doLand("palm land")));
-        top.addView(space(dp(6)));
-        top.addView(hudButton("更多", this::showMoreMenu));
-        top.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
-
-        TextView ver = new TextView(this);
-        ver.setText("v" + Updater.VERSION_NAME);
-        ver.setTextColor(0xFFFFD54A);
-        ver.setTypeface(Typeface.DEFAULT_BOLD);
-        ver.setTextSize(15f);
-        top.addView(ver);
-        top.addView(space(dp(8)));
-
-        connPill = hudButton("未连接", 0xFF7A1F27, () -> { if (!tello.connected) tello.connect(); });
-        top.addView(connPill);
-        top.addView(space(dp(6)));
-        batteryView = new BatteryView(this);
-        batteryView.setOnClickListener(v -> showTelemetry());
-        top.addView(batteryView, new LinearLayout.LayoutParams(dp(88), dp(26)));
-        root.addView(top, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
-
-        // ===== 左功能栏 =====
-        LinearLayout left = new LinearLayout(this);
-        left.setOrientation(LinearLayout.VERTICAL);
-        streamBtn = hudButton("图传开", this::toggleStream);
-        left.addView(streamBtn);
-        left.addView(space(dp(8)));
-        camBtn = hudButton(camLabel(), this::toggleCam);
-        left.addView(camBtn);
-        left.addView(space(dp(8)));
-        left.addView(hudButton("相册", this::showAlbum));
-        left.addView(space(dp(8)));
-        left.addView(hudButton("灯效", this::showLightPanel));
-        left.addView(space(dp(8)));
-        left.addView(hudButton("控制台", this::showConsole));
-        root.addView(left, fp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.LEFT | Gravity.CENTER_VERTICAL, dp(6), 0, 0, 0));
-
-        // ===== 右功能栏 =====
-        LinearLayout right = new LinearLayout(this);
-        right.setOrientation(LinearLayout.VERTICAL);
-        speedBtn = hudButton(speedLabel(), this::showSpeedDialog);
-        right.addView(speedBtn);
-        right.addView(space(dp(8)));
-        right.addView(hudButton("拍照", this::takePhoto));
-        right.addView(space(dp(8)));
-        recordBtn = hudButton("录像", this::toggleRecord);
-        right.addView(recordBtn);
-        root.addView(right, fp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.RIGHT | Gravity.CENTER_VERTICAL, 0, 0, dp(6), dp(80)));
+        root.addView(armBtn);
+        addHud(armBtn, dp(136), dp(34), (v, W, H) -> {
+            int cx = W / 2 - dp(68);
+            v.layout(cx, H - dp(54), cx + dp(136), H - dp(20));
+        });
 
         // ===== 悬浮信息层 =====
         attitude = new AttitudeIndicator(this);
         attitude.setVisibility(View.GONE);
-        root.addView(attitude, fp(dp(118), dp(118), Gravity.TOP | Gravity.RIGHT, 0, dp(52), dp(8), 0));
+        root.addView(attitude);
+        addHud(attitude, dp(116), dp(116), (v, W, H) ->
+                v.layout(W - dp(124), dp(52), W - dp(8), dp(168)));
 
         htText = new TextView(this);
         htText.setTextSize(12f);
         htText.setTextColor(0xFFFFFFFF);
         htText.setTypeface(Typeface.MONOSPACE);
-        root.addView(htText, fp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP | Gravity.RIGHT, 0, dp(174), dp(12), 0));
+        htText.setGravity(Gravity.RIGHT);
+        root.addView(htText);
+        addHud(htText, dp(160), dp(18), (v, W, H) ->
+                v.layout(W - dp(170), dp(172), W - dp(10), dp(190)));
 
         debugTv = new TextView(this);
         debugTv.setTextSize(10f);
         debugTv.setTextColor(0xFF7CE87C);
         debugTv.setTypeface(Typeface.MONOSPACE);
         debugTv.setVisibility(prefs.getBoolean("debug_overlay", false) ? View.VISIBLE : View.GONE);
-        root.addView(debugTv, fp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP | Gravity.LEFT, dp(10), dp(56), 0, 0));
+        root.addView(debugTv);
+        addHud(debugTv, dp(220), dp(120), (v, W, H) ->
+                v.layout(dp(96), dp(52), dp(316), dp(172)));
 
         setContentView(root);
     }
