@@ -28,8 +28,8 @@ import java.net.URL;
 public class Updater {
 
     /** 发版时同步递增：AndroidManifest versionCode/versionName + 仓库根 update.json */
-    public static final int VERSION_CODE = 4;
-    public static final String VERSION_NAME = "1.3";
+    public static final int VERSION_CODE = 5;
+    public static final String VERSION_NAME = "1.4";
 
     private static final String RAW_GITHUB = "https://raw.githubusercontent.com/gujiu502/rmtt-tello-app/main/";
     private static final String RAW_CDN = "https://cdn.jsdelivr.net/gh/gujiu502/rmtt-tello-app@main/";

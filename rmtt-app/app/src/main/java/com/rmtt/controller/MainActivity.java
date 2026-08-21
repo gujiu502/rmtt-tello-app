@@ -27,15 +27,15 @@ import android.widget.Toast;
 import java.io.File;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
 /**
- * 全屏图传 + 悬浮控制层 v2：
- *  姿态仪表盘 · 调试浮层 · 实时遥测面板 · 图传卡死自动重启
- *  松杆自动回正（持续rc）· 降落即时修正+高度看门狗 · 摇杆模式互换 · 自动更新
+ * v1.4：线性骨架布局——顶栏结构上钉在顶部、底栏钉在底部，
+ *       不再依赖 FrameLayout 重力（修复部分机型按钮全部堆顶）。
  */
 public class MainActivity extends Activity {
 
@@ -46,28 +46,29 @@ public class MainActivity extends Activity {
 
     private SurfaceView surface;
     private TextView connPill, takeoffBtn, speedBtn, recordBtn, armBtn, streamBtn;
-    private TextView camBtn, htText;
+    private TextView camBtn, htText, debugTv;
     private BatteryView batteryView;
     private AttitudeIndicator attitude;
-    private TextView debugTv;
 
     private boolean streaming = false, recording = false;
     private File recordDir;
-    private int speedIdx = 2;
-
-    // 图传看门狗
-    private long lastVideoPackets = -1;
+    private long streamStartAt = 0, lastVideoPackets = -1;
     private int videoRetry = 0;
-    private long streamStartAt = 0;
-
-    // 降落看门狗：飞行中高度连续为0则自动复位按钮
     private int lowHeightCount = 0;
+    private long lastStateLog = 0;
 
     private final int[] speedPresets = {20, 40, 60, 80, 100};
+    private int speedIdx = 2;
+    private File pendingUpload;
+
+    private WifiManager.WifiLock wifiLock;
+
+    // ---------------------------------------------------------- 定时任务
 
     private final Runnable connectRunnable = new Runnable() {
         @Override public void run() {
             if (!tello.connected) {
+                Logger.i("conn", "try connect...");
                 tello.connect();
                 main.postDelayed(this, 3000);
             }
@@ -89,10 +90,14 @@ public class MainActivity extends Activity {
         }
     };
 
-    /** 图传健康看门狗：无数据自动重启 streamon（最多2次），并刷新调试浮层 */
+    /** 图传健康看门狗 + 调试浮层刷新 */
     private final Runnable videoWatchdog = new Runnable() {
         @Override public void run() {
             refreshDebugOverlay();
+            if (streaming) {
+                String st = decoder != null ? decoder.stats() : "off";
+                Logger.i("video", st);
+            }
             if (streaming && decoder != null) {
                 long p = decoder.packets.get();
                 long aliveMs = System.currentTimeMillis() - streamStartAt;
@@ -101,8 +106,8 @@ public class MainActivity extends Activity {
                     if (videoRetry <= 1) {
                         toast("图传无数据，自动重试 1/1");
                         restartStream();
-                    } else if (videoRetry == 3) {
-                        toast("多次无视频：确认手机连的是无人机WiFi；「控制台」可看诊断");
+                    } else if (videoRetry == 2) {
+                        toast("仍无视频数据：确认WiFi连的是无人机；控制台可看诊断");
                     }
                 } else if (p != lastVideoPackets) {
                     videoRetry = 0;
@@ -113,9 +118,7 @@ public class MainActivity extends Activity {
         }
     };
 
-    private WifiManager.WifiLock wifiLock;
-
-    // ---------------------------------------------------------------- 生命周期
+    // ---------------------------------------------------------- 生命周期
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -131,11 +134,17 @@ public class MainActivity extends Activity {
         wifiLock.setReferenceCounted(false);
         wifiLock.acquire();
 
+        // 日志系统
+        Logger.init(this);
+        Logger.i("app", "launch v" + Updater.VERSION_NAME);
+        tello.onCommandLog = (cmd, resp) -> Logger.i("cmd", cmd + " => " + resp);
+
         buildUi();
 
         tello.onConnectionChanged = (ok, msg) -> runOnUiThread(() -> {
             connPill.setText(ok ? "●已连接" : "●未连接");
             toast(msg);
+            Logger.i("conn", (ok ? "OK " : "FAIL ") + msg);
             if (!ok) {
                 attitude.setVisibility(View.GONE);
             } else if (prefs.getBoolean("downvision", false)) {
@@ -148,7 +157,11 @@ public class MainActivity extends Activity {
         main.postDelayed(connectRunnable, 600);
         main.postDelayed(videoWatchdog, 6000);
 
-        // 启动静默检查更新
+        // 有外网时自动补传上一次会话日志（后台探测，不依赖ConnectivityManager）
+        maybeUploadPreviousLog();
+        startLogUploader();
+
+        // 静默检查更新
         Updater.check(this, true, null);
     }
 
@@ -162,7 +175,7 @@ public class MainActivity extends Activity {
         try { wifiLock.release(); } catch (Exception ignored) {}
     }
 
-    // ---------------------------------------------------------------- UI 构建
+    // ---------------------------------------------------------- 控件工厂
 
     private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
 
@@ -177,7 +190,7 @@ public class MainActivity extends Activity {
         GradientDrawable gd = new GradientDrawable();
         gd.setColor(bg);
         gd.setCornerRadius(dp(16));
-        gd.setStroke(dp(1), 0xFF4FA3E3);   // 蓝色描边：任何背景都清晰可见
+        gd.setStroke(dp(1), 0xFF4FA3E3);
         tv.setBackground(gd);
         tv.setOnClickListener(v -> action.run());
         return tv;
@@ -193,58 +206,42 @@ public class MainActivity extends Activity {
         return v;
     }
 
-    private FrameLayout.LayoutParams frameParams(int w, int h, int gravity, int l, int t, int r, int b) {
+    private FrameLayout.LayoutParams fp(int w, int h, int gravity, int l, int t, int r, int b) {
         FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(w, h, gravity);
         p.setMargins(l, t, r, b);
         return p;
     }
 
+    // ---------------------------------------------------------- 布局（线性骨架）
+
     private void buildUi() {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(0xFF141414);
 
+        // 视频层
         surface = new SurfaceView(this);
         root.addView(surface, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // 姿态仪表盘（右上）
-        attitude = new AttitudeIndicator(this);
-        attitude.setVisibility(View.GONE);
-        root.addView(attitude, frameParams(dp(124), dp(124),
-                Gravity.TOP | Gravity.RIGHT, 0, dp(52), dp(8), 0));
+        // ===== 线性骨架：顶栏(顶部) + 弹性中空 + 底栏(底部) =====
+        LinearLayout skeleton = new LinearLayout(this);
+        skeleton.setOrientation(LinearLayout.VERTICAL);
 
-        // 调试浮层（左上，默认隐藏）
-        debugTv = new TextView(this);
-        debugTv.setTextSize(10f);
-        debugTv.setTextColor(0xFF7CE87C);
-        debugTv.setTypeface(Typeface.MONOSPACE);
-        debugTv.setBackground(new GradientDrawable());
-        debugTv.setVisibility(prefs.getBoolean("debug_overlay", false) ? View.VISIBLE : View.GONE);
-        root.addView(debugTv, frameParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.LEFT, dp(10), dp(52), 0, 0));
-
-        htText = new TextView(this);
-        htText.setTextSize(12f);
-        htText.setTextColor(0xE6FFFFFF);
-        htText.setTypeface(Typeface.MONOSPACE);
-        root.addView(htText, frameParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.RIGHT, 0, dp(180), dp(10), 0));
-
-        // 顶栏
+        // —— 顶栏 ——
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
         top.setPadding(dp(8), dp(6), dp(8), dp(6));
         top.addView(hudButton("说明", this::showHelp));
         top.addView(space(dp(8)));
         top.addView(hudButton("翻转", this::showFlipMenu));
         top.addView(space(dp(8)));
-        top.addView(hudButton("弹跳", () -> tello.commandAsync("bounce")));
+        top.addView(hudButton("弹跳", () -> { Logger.i("fly","bounce"); tello.commandAsync("bounce"); }));
         top.addView(space(dp(8)));
         top.addView(hudButton("掌上降落", () -> doLand("palm land")));
         top.addView(space(dp(8)));
         top.addView(hudButton("更多", this::showMoreMenu));
-        View spacer = new View(this);
-        top.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        top.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
         connPill = hudButton("●未连接", 0xB3331016, 0xFFFF7086,
                 () -> { if (!tello.connected) tello.connect(); });
         top.addView(connPill);
@@ -252,10 +249,96 @@ public class MainActivity extends Activity {
         batteryView = new BatteryView(this);
         batteryView.setOnClickListener(v -> showTelemetry());
         top.addView(batteryView, new LinearLayout.LayoutParams(dp(92), dp(28)));
-        root.addView(top, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
 
-        // 左功能栏
+        LinearLayout.LayoutParams topLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        skeleton.addView(top, topLp);
+
+        // —— 中部弹性空白 ——
+        View midSpacer = new View(this);
+        skeleton.addView(midSpacer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // —— 底栏：摇杆 + 飞行键 ——
+        FrameLayout bottom = new FrameLayout(this);
+        int stick = dp(148);
+
+        JoystickView leftStick = new JoystickView(this, "油门", "偏航",
+                (x, y) -> applyStick(x, y, true));
+        bottom.addView(leftStick, fp(stick, stick, Gravity.BOTTOM | Gravity.LEFT, dp(16), 0, 0, dp(4)));
+
+        JoystickView rightStick = new JoystickView(this, "", "前后/左右",
+                (x, y) -> applyStick(x, y, false));
+        bottom.addView(rightStick, fp(stick, stick, Gravity.BOTTOM | Gravity.RIGHT, 0, 0, dp(16), dp(4)));
+
+        LinearLayout center = new LinearLayout(this);
+        center.setOrientation(LinearLayout.VERTICAL);
+        center.setGravity(Gravity.CENTER_HORIZONTAL);
+        takeoffBtn = hudButton("一键起飞", 0xCC146B4E, Color.WHITE, this::toggleTakeoff);
+        center.addView(takeoffBtn, new LinearLayout.LayoutParams(dp(122), dp(38)));
+        center.addView(space(dp(6)));
+        center.addView(hudButton("Stop 悬停", 0xB33A3A3A, Color.WHITE, () -> {
+            tello.zeroRc();
+            Logger.i("fly", "stop");
+            tello.commandAsync("stop");
+        }), new LinearLayout.LayoutParams(dp(122), dp(34)));
+        center.addView(space(dp(6)));
+        center.addView(hudButton("紧急停止", 0xE6D32F2F, Color.WHITE, () -> {
+            Logger.i("fly", "EMERGENCY");
+            tello.flying = false;
+            takeoffBtn.setText("一键起飞");
+            tello.commandAsync("emergency");
+        }), new LinearLayout.LayoutParams(dp(122), dp(42)));
+        center.addView(space(dp(6)));
+        armBtn = hudButton("操控开关:开", 0xCC14654A, Color.WHITE, () -> {
+            tello.armed = !tello.armed;
+            armBtn.setText(tello.armed ? "操控开关:开" : "操控开关:关");
+            GradientDrawable gd = new GradientDrawable();
+            gd.setColor(tello.armed ? 0xCC14654A : 0xB34A3A12);
+            gd.setCornerRadius(dp(16));
+            gd.setStroke(dp(1), 0xFF4FA3E3);
+            armBtn.setBackground(gd);
+            if (!tello.armed) tello.zeroRc();
+        });
+        center.addView(armBtn, new LinearLayout.LayoutParams(dp(122), dp(32)));
+
+        FrameLayout.LayoutParams centerLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        centerLp.setMargins(0, 0, 0, dp(2));
+        bottom.addView(center, centerLp);
+
+        skeleton.addView(bottom, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(176)));
+
+        root.addView(skeleton, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // ===== 全屏悬浮层（锚定整个屏幕边缘，空间充足不会挤压）=====
+
+        // 姿态仪（右上）
+        attitude = new AttitudeIndicator(this);
+        attitude.setVisibility(View.GONE);
+        root.addView(attitude, fp(dp(120), dp(120), Gravity.TOP | Gravity.RIGHT, 0, dp(54), dp(8), 0));
+
+        // 高度/时长（姿态仪下）
+        htText = new TextView(this);
+        htText.setTextSize(12f);
+        htText.setTextColor(0xE6FFFFFF);
+        htText.setTypeface(Typeface.MONOSPACE);
+        root.addView(htText, fp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.RIGHT, 0, dp(178), dp(12), 0));
+
+        // 调试浮层（左上）
+        debugTv = new TextView(this);
+        debugTv.setTextSize(10f);
+        debugTv.setTextColor(0xFF7CE87C);
+        debugTv.setTypeface(Typeface.MONOSPACE);
+        debugTv.setVisibility(prefs.getBoolean("debug_overlay", false) ? View.VISIBLE : View.GONE);
+        root.addView(debugTv, fp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.LEFT, dp(10), dp(54), 0, 0));
+
+        // 左功能栏（屏幕左缘垂直居中）
         LinearLayout left = new LinearLayout(this);
         left.setOrientation(LinearLayout.VERTICAL);
         streamBtn = hudButton("图传开", this::toggleStream);
@@ -265,71 +348,24 @@ public class MainActivity extends Activity {
         left.addView(hudButton("相册", this::showAlbum)); left.addView(space(dp(10)));
         left.addView(hudButton("灯效", this::showLightPanel)); left.addView(space(dp(10)));
         left.addView(hudButton("控制台", this::showConsole));
-        root.addView(left, frameParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.LEFT | Gravity.CENTER_VERTICAL, dp(6), 0, 0, 0));
+        root.addView(left, fp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.LEFT | Gravity.CENTER_VERTICAL, dp(6), 0, 0, 0));
 
-        // 右功能栏（姿态仪下方）
+        // 右功能栏（右缘垂直居中，略上移避开右摇杆）
         LinearLayout right = new LinearLayout(this);
         right.setOrientation(LinearLayout.VERTICAL);
         right.setGravity(Gravity.RIGHT);
-        speedBtn = hudButton(speedLabel(), () -> showSpeedDialog());
+        speedBtn = hudButton(speedLabel(), this::showSpeedDialog);
         right.addView(speedBtn); right.addView(space(dp(10)));
         right.addView(hudButton("拍照", this::takePhoto)); right.addView(space(dp(10)));
         recordBtn = hudButton("录像", this::toggleRecord);
         right.addView(recordBtn);
-        root.addView(right, frameParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.RIGHT | Gravity.CENTER_VERTICAL, 0, 0, dp(6), dp(40)));
-
-        // 底部摇杆与飞行键
-        int stickSize = dp(140);
-
-        JoystickView leftStick = new JoystickView(this, "油门", "偏航",
-                (x, y) -> applyStick(x, y, true));
-        root.addView(leftStick, frameParams(stickSize, stickSize,
-                Gravity.BOTTOM | Gravity.LEFT, dp(24), 0, 0, dp(28)));
-
-        JoystickView rightStick = new JoystickView(this, "", "前后/左右",
-                (x, y) -> applyStick(x, y, false));
-        root.addView(rightStick, frameParams(stickSize, stickSize,
-                Gravity.BOTTOM | Gravity.RIGHT, 0, 0, dp(24), dp(28)));
-
-        LinearLayout center = new LinearLayout(this);
-        center.setOrientation(LinearLayout.VERTICAL);
-        center.setGravity(Gravity.CENTER_HORIZONTAL);
-        takeoffBtn = hudButton("一键起飞", 0xCC146B4E, Color.WHITE, this::toggleTakeoff);
-        center.addView(takeoffBtn, new LinearLayout.LayoutParams(dp(120), dp(40)));
-        center.addView(space(dp(8)));
-        center.addView(hudButton("Stop 悬停", 0xB33A3A3A, Color.WHITE, () -> {
-            tello.zeroRc();
-            tello.commandAsync("stop");
-        }), new LinearLayout.LayoutParams(dp(120), dp(36)));
-        center.addView(space(dp(8)));
-        center.addView(hudButton("紧急停止", 0xE6D32F2F, Color.WHITE, () -> {
-            tello.flying = false;
-            takeoffBtn.setText("一键起飞");
-            tello.commandAsync("emergency");
-        }), new LinearLayout.LayoutParams(dp(120), dp(44)));
-        center.addView(space(dp(8)));
-        armBtn = hudButton("操控开关:开", 0xCC14654A, Color.WHITE, () -> {
-            tello.armed = !tello.armed;
-            armBtn.setText(tello.armed ? "操控开关:开" : "操控开关:关");
-            GradientDrawable gd = new GradientDrawable();
-            gd.setColor(tello.armed ? 0xCC14654A : 0xB34A3A12);
-            gd.setCornerRadius(dp(16));
-            armBtn.setBackground(gd);
-            if (!tello.armed) tello.zeroRc();
-        });
-        center.addView(armBtn, new LinearLayout.LayoutParams(dp(120), dp(34)));
-
-        root.addView(center, frameParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, 0, 0, dp(30)));
+        root.addView(right, fp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.RIGHT | Gravity.CENTER_VERTICAL, 0, 0, dp(6), dp(60)));
 
         setContentView(root);
     }
 
-    /** 摇杆→rc 映射（支持左手油门/右手油门互换） */
     private void applyStick(int x, int y, boolean left) {
         boolean swap = prefs.getBoolean("swap_sticks", false);
         if (!swap) {
@@ -341,7 +377,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ---------------------------------------------------------------- 遥测 + 看门狗
+    // ---------------------------------------------------------- 遥测
 
     private void updateTelemetry(Map<String, Float> m) {
         Float batF = m.get("bat"), hF = m.get("h"), tF = m.get("time");
@@ -349,43 +385,48 @@ public class MainActivity extends Activity {
         htText.setText("h:" + (hF != null ? Math.round(hF) : "--") + "dm  t:"
                 + (tF != null && tF > 0 ? Math.round(tF) : 0) + "s");
 
-        // 姿态仪
         if (tello.connected) {
             attitude.setVisibility(View.VISIBLE);
             attitude.update(nvl(m.get("pitch")), nvl(m.get("roll")), nvl(m.get("yaw")), tello.stateAgeSec());
         }
-
-        // 低电量告警
         if (batF != null && batF < 15) toast("⚠ 电量低，请立即降落！");
 
-        // 降落看门狗：飞行中高度持续≈0 → 复位按钮
         if (tello.flying) {
             if (hF != null && hF <= 2) lowHeightCount++; else lowHeightCount = 0;
             if (lowHeightCount >= 25) {
                 tello.flying = false;
                 lowHeightCount = 0;
                 takeoffBtn.setText("一键起飞");
-                toast("检测到无人机已落地，按钮已复位");
+                toast("检测到已落地，按钮已复位");
+                Logger.i("fly", "auto-land detected");
             }
-        } else {
-            lowHeightCount = 0;
-        }
+        } else lowHeightCount = 0;
 
+        long now = System.currentTimeMillis();
+        if (now - lastStateLog > 5000) {
+            lastStateLog = now;
+            Logger.i("state", "bat=" + (batF != null ? batF.intValue() : -1)
+                    + " h=" + (hF != null ? hF.intValue() : -1)
+                    + " pkt=" + tello.statePackets.get()
+                    + " age=" + String.format(Locale.US, "%.1fs", tello.stateAgeSec()));
+        }
         refreshDebugOverlay();
     }
 
     private float nvl(Float f) { return f == null ? 0f : f; }
 
+    private Float pf(String s) {
+        try { return s == null ? null : Float.parseFloat(s); } catch (Exception e) { return null; }
+    }
+
     private void refreshDebugOverlay() {
-        if (debugTv.getVisibility() != View.VISIBLE) return;
+        if (debugTv == null || debugTv.getVisibility() != View.VISIBLE) return;
         StringBuilder sb = new StringBuilder();
         sb.append("RC ").append(tello.rcA).append(",").append(tello.rcB).append(",")
           .append(tello.rcC).append(",").append(tello.rcD);
         sb.append("\n状态包:").append(tello.statePackets.get())
           .append(" age:").append(String.format(Locale.US, "%.1fs", tello.stateAgeSec()));
         sb.append("\n解码: ").append(decoder != null ? decoder.stats() : "未启动");
-        Map<String, String> q = tello.queryValues();
-        if (q.containsKey("wifi?")) sb.append("\nwifi:").append(q.get("wifi?"));
         debugTv.setText(sb.toString());
     }
 
@@ -393,7 +434,65 @@ public class MainActivity extends Activity {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
     }
 
-    // ---------------------------------------------------------------- 飞行操作
+    // ---------------------------------------------------------- 日志上传
+
+    private void copyClip(String s) {
+        try {
+            android.content.ClipboardManager cm =
+                    (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("log", s));
+        } catch (Exception ignored) {}
+    }
+
+    private void maybeUploadPreviousLog() {
+        if (!prefs.getBoolean("auto_upload", true)) return;
+        try {
+            File dir = new File(getExternalFilesDir(null), "logs");
+            File[] fs = dir.listFiles();
+            if (fs == null || fs.length < 2) return;
+            Arrays.sort(fs, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+            pendingUpload = fs[1];   // startLogUploader 线程会自动拾取
+        } catch (Exception ignored) {}
+    }
+
+    /** 启动后台轮询：检测到外网就补传上次日志（最多尝试20次×30秒） */
+    private void startLogUploader() {
+        Thread t = new Thread(() -> {
+            for (int i = 0; i < 20; i++) {
+                final File f = pendingUpload;
+                if (f != null && prefs.getBoolean("auto_upload", true) && netOk()) {
+                    LogUploader.upload(f, url -> {
+                        if (url != null) {
+                            copyClip(url);
+                            toast("上次日志已上传(链接已复制)：\n" + url);
+                            Logger.i("log", "uploaded: " + url);
+                            pendingUpload = null;
+                        }
+                    });
+                    return;
+                }
+                try { Thread.sleep(30000); } catch (Exception e) { return; }
+            }
+        }, "log-watch");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private boolean netOk() {
+        try {
+            java.net.HttpURLConnection c = (java.net.HttpURLConnection)
+                    new java.net.URL("https://dpaste.org/api/").openConnection();
+            c.setConnectTimeout(3000);
+            c.setReadTimeout(3000);
+            c.setRequestMethod("HEAD");
+            int code = c.getResponseCode();
+            return code > 0 && code < 500;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    // ---------------------------------------------------------- 飞行操作
 
     private String speedLabel() { return "速度:" + tello.speedCmS; }
 
@@ -408,7 +507,7 @@ public class MainActivity extends Activity {
         val.setText("速度 " + tello.speedCmS + " cm/s");
         box.addView(val);
         SeekBar sb = new SeekBar(this);
-        sb.setMax(90);                       // 10..100
+        sb.setMax(90);
         sb.setProgress(Math.max(10, Math.min(100, tello.speedCmS)) - 10);
         sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar s, int p, boolean u) {
@@ -425,6 +524,7 @@ public class MainActivity extends Activity {
                     int v = sb.getProgress() + 10;
                     tello.speedCmS = v;
                     speedBtn.setText(speedLabel());
+                    Logger.i("cfg", "speed=" + v);
                     tello.commandAsync("speed " + v);
                 })
                 .setNegativeButton("取消", null)
@@ -437,7 +537,9 @@ public class MainActivity extends Activity {
             toast("电量过低（" + tello.lastBattery + "%），禁止起飞"); return;
         }
         if (!tello.flying) {
+            Logger.i("fly", "takeoff...");
             tello.commandAsync("takeoff", 6000, resp -> {
+                Logger.i("fly", "takeoff => " + resp);
                 if (resp.toLowerCase().startsWith("ok")) {
                     tello.flying = true;
                     runOnUiThread(() -> takeoffBtn.setText("一键降落"));
@@ -446,41 +548,25 @@ public class MainActivity extends Activity {
         } else doLand("land");
     }
 
-    /** 降落：立即复位按钮（乐观更新），失败再提示 */
     private void doLand(String cmd) {
+        Logger.i("fly", cmd);
         tello.flying = false;
         takeoffBtn.setText("一键起飞");
         tello.zeroRc();
         tello.commandAsync(cmd, 8000, resp -> {
+            Logger.i("fly", cmd + " => " + resp);
             if (!resp.toLowerCase().startsWith("ok"))
                 runOnUiThread(() -> toast(cmd + " 回复：" + resp));
         });
     }
 
-    // ---------------------------------------------------------------- 图传
-
-    private String camLabel() {
-        return prefs.getBoolean("downvision", false) ? "镜头:下视" : "镜头:前视";
-    }
-
-    /** RMTT 双摄：downvision 0=前视 1=下视 */
-    private void toggleCam() {
-        final boolean target = !prefs.getBoolean("downvision", false);
-        tello.commandAsync("downvision " + (target ? "1" : "0"), 3000, resp -> {
-            if (resp.toLowerCase().startsWith("ok")) {
-                prefs.edit().putBoolean("downvision", target).apply();
-                runOnUiThread(() -> {
-                    camBtn.setText(camLabel());
-                    toast(target ? "已切到下视摄像头" : "已切到前视摄像头");
-                });
-                if (streaming) runOnUiThread(this::restartStream);
-            } else runOnUiThread(() -> toast("切换失败：" + resp));
-        });
-    }
+    // ---------------------------------------------------------- 图传
 
     private void toggleStream() {
         if (!streaming) {
+            Logger.i("video", "streamon...");
             tello.commandAsync("streamon", 8000, resp -> {
+                Logger.i("video", "streamon => " + resp);
                 if (resp.toLowerCase().startsWith("ok")) {
                     streaming = true;
                     videoRetry = 0;
@@ -488,12 +574,13 @@ public class MainActivity extends Activity {
                     streamStartAt = System.currentTimeMillis();
                     runOnUiThread(() -> {
                         streamBtn.setText("图传关");
-                        debugTv.setVisibility(View.VISIBLE);   // 流式期间常显统计
+                        debugTv.setVisibility(View.VISIBLE);
                     });
                     startDecoder();
                 } else runOnUiThread(() -> toast("图传开启失败：" + resp));
             });
         } else {
+            Logger.i("video", "streamoff");
             tello.commandAsync("streamoff");
             streaming = false;
             if (decoder != null) decoder.stop();
@@ -504,6 +591,7 @@ public class MainActivity extends Activity {
     }
 
     private void restartStream() {
+        Logger.i("video", "restart stream");
         tello.commandAsync("streamoff");
         if (decoder != null) decoder.stop();
         decoder = null;
@@ -522,9 +610,32 @@ public class MainActivity extends Activity {
         if (decoder != null) decoder.stop();
         decoder = new H264Decoder(surf);
         decoder.start();
+        Logger.i("video", "decoder started");
     }
 
-    // ---------------------------------------------------------------- 拍照/录像
+    // ---------------------------------------------------------- 双摄
+
+    private String camLabel() {
+        return prefs.getBoolean("downvision", false) ? "镜头:下视" : "镜头:前视";
+    }
+
+    private void toggleCam() {
+        final boolean target = !prefs.getBoolean("downvision", false);
+        Logger.i("cam", "downvision -> " + (target ? "1" : "0"));
+        tello.commandAsync("downvision " + (target ? "1" : "0"), 3000, resp -> {
+            Logger.i("cam", "downvision => " + resp);
+            if (resp.toLowerCase().startsWith("ok")) {
+                prefs.edit().putBoolean("downvision", target).apply();
+                runOnUiThread(() -> {
+                    camBtn.setText(camLabel());
+                    toast(target ? "已切到下视摄像头" : "已切到前视摄像头");
+                });
+                if (streaming) runOnUiThread(this::restartStream);
+            } else runOnUiThread(() -> toast("切换失败：" + resp));
+        });
+    }
+
+    // ---------------------------------------------------------- 拍照/录像
 
     private interface BmpCb { void on(Bitmap b); }
 
@@ -568,7 +679,7 @@ public class MainActivity extends Activity {
             recording = true;
             recordBtn.setText("■停录");
             GradientDrawable gd = new GradientDrawable();
-            gd.setColor(0xE6D32F2F); gd.setCornerRadius(dp(16));
+            gd.setColor(0xE6D32F2F); gd.setStroke(dp(1), 0xFF4FA3E3); gd.setCornerRadius(dp(16));
             recordBtn.setBackground(gd);
             main.postDelayed(recordTick, 200);
             toast("开始录像（连拍序列帧）");
@@ -577,14 +688,13 @@ public class MainActivity extends Activity {
             main.removeCallbacks(recordTick);
             recordBtn.setText("录像");
             GradientDrawable gd = new GradientDrawable();
-            gd.setColor(0xD9283646); gd.setCornerRadius(dp(16));
-            gd.setStroke(dp(1), 0xFF4FA3E3);
+            gd.setColor(0xD9283646); gd.setStroke(dp(1), 0xFF4FA3E3); gd.setCornerRadius(dp(16));
             recordBtn.setBackground(gd);
             toast("已保存到：" + (recordDir != null ? recordDir.getAbsolutePath() : ""));
         }
     }
 
-    // ---------------------------------------------------------------- 对话框
+    // ---------------------------------------------------------- 对话框
 
     private void dlg(String title, View view) {
         AlertDialog d = new AlertDialog.Builder(this).setTitle(title).setView(view)
@@ -594,22 +704,58 @@ public class MainActivity extends Activity {
             d.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
     }
 
+    private void showTelemetry() {
+        ScrollView sc = new ScrollView(this);
+        final TextView tv = new TextView(this);
+        tv.setTextSize(13f);
+        tv.setTextColor(Color.WHITE);
+        tv.setTypeface(Typeface.MONOSPACE);
+        tv.setPadding(dp(16), dp(10), dp(16), dp(10));
+        sc.addView(tv);
+        AlertDialog d = new AlertDialog.Builder(this).setTitle("实时遥测").setView(sc)
+                .setPositiveButton("关闭", null).create();
+        d.show();
+        final Runnable upd = new Runnable() {
+            @Override public void run() {
+                if (!d.isShowing()) return;
+                Map<String, String> q = tello.queryValues();
+                StringBuilder sb = new StringBuilder();
+                sb.append("连接：").append(tello.connected ? "已连接" : "未连接")
+                  .append(tello.flying ? "（飞行中）" : "").append("\n");
+                sb.append("操控开关：").append(tello.armed ? "开" : "关").append("\n");
+                sb.append("电量：").append(tello.lastBattery >= 0 ? tello.lastBattery + "%" : "--").append("\n");
+                sb.append("速度设定：").append(tello.speedCmS).append(" cm/s\n");
+                Float h = pf(q.get("h")), tt = pf(q.get("time")), wf = pf(q.get("wifi"));
+                sb.append("高度：").append(h != null ? h.intValue() + " dm" : "--").append("\n");
+                sb.append("飞行时长：").append(tt != null && tt > 0 ? Math.round(tt) + " s" : "--").append("\n");
+                if (wf != null && wf > 0) sb.append("WiFi干扰值：").append(Math.round(wf)).append("\n");
+                sb.append("状态包：").append(tello.statePackets.get())
+                  .append("　延迟：").append(String.format(Locale.US, "%.1fs", tello.stateAgeSec())).append("\n");
+                sb.append("指令发送：").append(tello.cmdSent.get()).append("\n");
+                sb.append("解码：").append(decoder != null ? decoder.stats() : "未启动").append("\n");
+                tv.setText(sb.toString());
+                main.postDelayed(this, 500);
+            }
+        };
+        main.post(upd);
+    }
+
     private void showHelp() {
         TextView tv = new TextView(this);
         tv.setPadding(dp(20), dp(12), dp(20), dp(12));
         tv.setTextSize(14f);
         tv.setText("① 手机WiFi连接无人机热点 RMTT-xxxxxx\n"
-                + "② 打开App自动握手（UDP 8889）\n"
-                + "③ 「图传开」看实时画面（UDP 11111）\n"
-                + "     无画面会自动重试2次；仍不行请确认WiFi\n"
+                + "② 打开App自动握手\n"
+                + "③ 「图传开」看实时画面；左上角有实时统计\n"
                 + "④ 一键起飞后：左摇杆＝油门+偏航 右摇杆＝前后+左右\n"
-                + "     松手自动回中悬停（rc持续发送）\n"
-                + "⑤ 点电量条打开完整遥测面板（姿态/TOF/气压…）\n"
+                + "     松手自动回正悬停\n"
+                + "⑤ 点电量条打开完整遥测面板\n"
                 + "⑥ 「紧急停止」直接停桨坠落——仅紧急使用！\n"
-                + "⑦ 电量<20%立即降落\n\n"
-                + "更多→设置：摇杆左右手互换 / 调试浮层开关\n"
-                + "更多→检查更新：在线升级App");
-        dlg("RMTT 操控 v" + Updater.VERSION_NAME + " · 使用说明", tv);
+                + "⑦ 电量<20%立即降落\n"
+                + "⑧ 「灯效」控制顶部LED与8×8点阵\n"
+                + "⑨ 「镜头」切换前视/下视双摄\n"
+                + "⑩ 日志自动记录；回到有网环境自动上传上次日志");
+        dlg("RMTT 操控 v" + Updater.VERSION_NAME, tv);
     }
 
     private void showFlipMenu() {
@@ -640,16 +786,18 @@ public class MainActivity extends Activity {
     private void showSettings() {
         boolean swap = prefs.getBoolean("swap_sticks", false);
         boolean dbg = prefs.getBoolean("debug_overlay", false);
+        boolean auto = prefs.getBoolean("auto_upload", true);
         String[] items = {
                 "摇杆模式：" + (swap ? "右手油门（已互换）" : "左手油门（默认）"),
                 "调试浮层：" + (dbg ? "开" : "关"),
+                "自动上传日志：" + (auto ? "开" : "关"),
                 "关于 / 版本"
         };
         new AlertDialog.Builder(this).setTitle("设置").setItems(items, (d, which) -> {
             switch (which) {
                 case 0:
                     prefs.edit().putBoolean("swap_sticks", !swap).apply();
-                    toast("已切换为" + (!swap ? "右手油门" : "左手油门") + "，摇杆映射立即生效");
+                    toast("已切换为" + (!swap ? "右手油门" : "左手油门"));
                     break;
                 case 1:
                     prefs.edit().putBoolean("debug_overlay", !dbg).apply();
@@ -657,75 +805,15 @@ public class MainActivity extends Activity {
                     refreshDebugOverlay();
                     break;
                 case 2:
-                    toast("RMTT操控 v" + Updater.VERSION_NAME + " (code " + Updater.VERSION_CODE + ")\nGitHub: gujiu502/rmtt-tello-app");
+                    prefs.edit().putBoolean("auto_upload", !auto).apply();
+                    toast(!auto ? "已开启：回到网络环境自动上传上次日志" : "已关闭自动上传");
+                    break;
+                case 3:
+                    toast("RMTT操控 v" + Updater.VERSION_NAME + " (code " + Updater.VERSION_CODE + ")");
                     break;
             }
         }).show();
     }
-
-    /** 完整实时遥测面板（点电量条打开） */
-    private void showTelemetry() {
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(20), dp(10), dp(20), dp(10));
-        final List<TextView[]> rows = new ArrayList<>();
-        String[] names = {"电池 bat", "高度 h(dm)", "TOF(mm)", "飞行时长(s)", "俯仰 pitch",
-                "横滚 roll", "偏航 yaw", "速度 vg x/y/z", "气压 baro", "温度 templ/h",
-                "信号 wifi(dBm)", "SDK", "SN", "状态包/年龄", "RC a,b,c,d"};
-        for (String n : names) {
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            TextView k = new TextView(this);
-            k.setText(n);
-            k.setTextColor(0xFF8899AA);
-            k.setTextSize(12f);
-            k.setLayoutParams(new LinearLayout.LayoutParams(dp(110), ViewGroup.LayoutParams.WRAP_CONTENT));
-            TextView v = new TextView(this);
-            v.setTextColor(Color.WHITE);
-            v.setTextSize(13f);
-            v.setTypeface(Typeface.MONOSPACE);
-            row.addView(k);
-            row.addView(v);
-            col.addView(row);
-            rows.add(new TextView[]{v});
-        }
-        AlertDialog d = new AlertDialog.Builder(this).setTitle("实时遥测（自动刷新）")
-                .setView(col).setPositiveButton("关闭", null).create();
-        d.show();
-
-        final Handler h = new Handler();
-        Runnable refresh = new Runnable() {
-            @Override public void run() {
-                if (!d.isShowing()) return;
-                Map<String, Float> s = tello.snapshotState();
-                Map<String, String> q = tello.queryValues();
-                set(rows, 0, s.get("bat") != null ? s.get("bat").intValue() + "%" : (q.containsKey("battery?") ? q.get("battery?") + "%" : "--"));
-                set(rows, 1, s.get("h") != null ? fmt(s.get("h")) : "--");
-                set(rows, 2, s.get("tof") != null ? fmt(s.get("tof")) : "--");
-                set(rows, 3, s.get("time") != null ? fmt(s.get("time")) : "--");
-                set(rows, 4, s.get("pitch") != null ? String.format(Locale.US, "%+.1f°", s.get("pitch")) : "--");
-                set(rows, 5, s.get("roll") != null ? String.format(Locale.US, "%+.1f°", s.get("roll")) : "--");
-                set(rows, 6, s.get("yaw") != null ? String.format(Locale.US, "%+.1f°", s.get("yaw")) : "--");
-                set(rows, 7, s.get("vgx") != null ? Math.round(s.get("vgx")) + "," + Math.round(s.get("vgy")) + "," + Math.round(s.get("vgz")) : "--");
-                set(rows, 8, s.get("baro") != null ? String.format(Locale.US, "%.2f kPa", s.get("baro")) : "--");
-                set(rows, 9, s.get("templ") != null ? Math.round(s.get("templ")) + "-" + Math.round(s.get("temph")) + "℃" : "--");
-                set(rows, 10, s.get("wifi") != null || q.containsKey("wifi?") ? "" + (s.get("wifi") != null ? s.get("wifi").intValue() : q.get("wifi?")) : "--");
-                set(rows, 11, q.containsKey("sdk?") ? q.get("sdk?") : "--");
-                set(rows, 12, q.containsKey("sn?") ? q.get("sn?") : "--");
-                set(rows, 13, tello.statePackets.get() + " / " + String.format(Locale.US, "%.1fs", tello.stateAgeSec()));
-                set(rows, 14, tello.rcA + "," + tello.rcB + "," + tello.rcC + "," + tello.rcD);
-                h.postDelayed(this, 500);
-            }
-        };
-        h.post(refresh);
-        d.setOnDismissListener(dialog -> h.removeCallbacksAndMessages(null));
-    }
-
-    private void set(List<TextView[]> rows, int i, String val) {
-        if (i < rows.size()) rows.get(i)[0].setText(val);
-    }
-
-    private String fmt(Float f) { return f == null ? "--" : String.valueOf(Math.round(f)); }
 
     private void showAlbum() {
         List<File> files = new ArrayList<>();
@@ -782,6 +870,7 @@ public class MainActivity extends Activity {
         }
         col.addView(modeRow);
 
+        // 快捷颜色
         LinearLayout qc = new LinearLayout(this);
         qc.setOrientation(LinearLayout.HORIZONTAL);
         int[][] qcs = {{255,0,0},{0,255,0},{0,0,255},{255,255,0},{255,255,255},{200,0,255}};
@@ -905,8 +994,18 @@ public class MainActivity extends Activity {
                         + "\n[state] pkts=" + tello.statePackets.get()
                         + " age=" + tello.stateAgeSec() + "s\n\n"))));
         col.addView(row);
-        tello.onCommandLog = (cmd, resp) -> runOnUiThread(() ->
-                log.append("> " + cmd + "\n" + resp + "\n\n"));
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        row2.addView(hudButton("上传本次日志", () -> {
+            File f = Logger.current();
+            if (f == null) { toast("日志未初始化"); return; }
+            toast("上传中…");
+            LogUploader.upload(f, url -> {
+                if (url != null) { copyClip(url); toast("链接已复制：\n" + url); }
+                else toast("上传失败（无网络或源不可达）");
+            });
+        }));
+        col.addView(row2);
         dlg("控制台", col);
     }
 }
