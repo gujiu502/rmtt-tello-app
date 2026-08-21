@@ -70,14 +70,27 @@ public class H264Decoder {
 
     private synchronized void trySetup() {
         if (sps == null || pps == null || started) return;
+        // 方案A：csd-0=SPS、csd-1=PPS 分立（多数机型兼容性最好）+ 低延迟
+        if (setupWith(false, true)) return;
+        // 方案B：csd-0=SPS+PPS 合并、无低延迟
+        if (setupWith(true, false)) return;
+        lastError = "configure:all-failed";
+    }
+
+    private boolean setupWith(boolean mergedCsd, boolean lowLatency) {
         try {
-            byte[] csd = new byte[sps.length + pps.length];
-            System.arraycopy(sps, 0, csd, 0, sps.length);
-            System.arraycopy(pps, 0, csd, sps.length, pps.length);
             MediaFormat f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 960, 720);
             f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 262144);
-            f.setByteBuffer("csd-0", ByteBuffer.wrap(csd));
-            if (Build.VERSION.SDK_INT >= 30) {
+            if (mergedCsd) {
+                byte[] csd = new byte[sps.length + pps.length];
+                System.arraycopy(sps, 0, csd, 0, sps.length);
+                System.arraycopy(pps, 0, csd, sps.length, pps.length);
+                f.setByteBuffer("csd-0", ByteBuffer.wrap(csd));
+            } else {
+                f.setByteBuffer("csd-0", ByteBuffer.wrap(sps));
+                f.setByteBuffer("csd-1", ByteBuffer.wrap(pps));
+            }
+            if (lowLatency && Build.VERSION.SDK_INT >= 30) {
                 try { f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1); } catch (Exception ignored) {}
             }
             MediaCodec c = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
@@ -87,8 +100,10 @@ public class H264Decoder {
             started = true;
             configured = true;
             lastError = "";
+            return true;
         } catch (Exception e) {
-            lastError = "configure:" + e.getClass().getSimpleName();
+            lastError = "cfg(" + (mergedCsd ? "merged" : "split") + "):" + e.getClass().getSimpleName();
+            return false;
         }
     }
 

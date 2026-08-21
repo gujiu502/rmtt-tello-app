@@ -265,12 +265,22 @@ public class TelloClient {
     // ---------------------------------------------------------------- RC：固定20Hz持续发送（含零值）→ 松杆自动回正
 
     private final Runnable rcTick = new Runnable() {
+        private int zeroBurst = 0;
         @Override public void run() {
             if (!rcRunning.get()) return;
+            boolean active = rcA != 0 || rcB != 0 || rcC != 0 || rcD != 0;
             if (connected && armed) {
                 try {
-                    byte[] data = ("rc " + rcA + " " + rcB + " " + rcC + " " + rcD).getBytes("US-ASCII");
-                    ensureRcSocket().send(new DatagramPacket(data, data.length, addr(), CMD_PORT));
+                    if (active) {
+                        byte[] data = ("rc " + rcA + " " + rcB + " " + rcC + " " + rcD).getBytes("US-ASCII");
+                        ensureRcSocket().send(new DatagramPacket(data, data.length, addr(), CMD_PORT));
+                        zeroBurst = 20;                       // 松杆后补发20帧零值（约1秒）
+                    } else if (zeroBurst > 0) {
+                        byte[] data = "rc 0 0 0 0".getBytes("US-ASCII");
+                        ensureRcSocket().send(new DatagramPacket(data, data.length, addr(), CMD_PORT));
+                        zeroBurst--;
+                    }
+                    // 补发结束后停止刷 rc，避免持续零值包干扰无人机自身定高
                 } catch (Exception ignored) {}
             }
             rcHandler.postDelayed(this, 50);

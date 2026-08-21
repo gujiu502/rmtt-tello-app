@@ -45,7 +45,9 @@ public class MainActivity extends Activity {
     private android.content.SharedPreferences prefs;
 
     private SurfaceView surface;
-    private TextView connPill, batPill, takeoffBtn, speedBtn, recordBtn, armBtn, streamBtn;
+    private TextView connPill, takeoffBtn, speedBtn, recordBtn, armBtn, streamBtn;
+    private TextView camBtn, htText;
+    private BatteryView batteryView;
     private AttitudeIndicator attitude;
     private TextView debugTv;
 
@@ -94,10 +96,10 @@ public class MainActivity extends Activity {
             if (streaming && decoder != null) {
                 long p = decoder.packets.get();
                 long aliveMs = System.currentTimeMillis() - streamStartAt;
-                if (p == lastVideoPackets && aliveMs > 6000) {
+                if (p == lastVideoPackets && aliveMs > 12000) {
                     videoRetry++;
-                    if (videoRetry <= 2) {
-                        toast("图传无数据，自动重试 " + videoRetry + "/2");
+                    if (videoRetry <= 1) {
+                        toast("图传无数据，自动重试 1/1");
                         restartStream();
                     } else if (videoRetry == 3) {
                         toast("多次无视频：确认手机连的是无人机WiFi；「控制台」可看诊断");
@@ -134,7 +136,11 @@ public class MainActivity extends Activity {
         tello.onConnectionChanged = (ok, msg) -> runOnUiThread(() -> {
             connPill.setText(ok ? "●已连接" : "●未连接");
             toast(msg);
-            if (!ok) { attitude.setVisibility(View.GONE); }
+            if (!ok) {
+                attitude.setVisibility(View.GONE);
+            } else if (prefs.getBoolean("downvision", false)) {
+                tello.commandAsync("downvision 1", 2000, null);
+            }
         });
         tello.onState = m -> runOnUiThread(() -> updateTelemetry(m));
 
@@ -215,6 +221,13 @@ public class MainActivity extends Activity {
         root.addView(debugTv, frameParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.LEFT, dp(10), dp(52), 0, 0));
 
+        htText = new TextView(this);
+        htText.setTextSize(12f);
+        htText.setTextColor(0xE6FFFFFF);
+        htText.setTypeface(Typeface.MONOSPACE);
+        root.addView(htText, frameParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.RIGHT, 0, dp(180), dp(10), 0));
+
         // 顶栏
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
@@ -234,8 +247,9 @@ public class MainActivity extends Activity {
                 () -> { if (!tello.connected) tello.connect(); });
         top.addView(connPill);
         top.addView(space(dp(6)));
-        batPill = hudButton("--%", 0xB31A222B, Color.WHITE, this::showTelemetry);
-        top.addView(batPill);
+        batteryView = new BatteryView(this);
+        batteryView.setOnClickListener(v -> showTelemetry());
+        top.addView(batteryView, new LinearLayout.LayoutParams(dp(92), dp(28)));
         root.addView(top, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
 
@@ -244,6 +258,8 @@ public class MainActivity extends Activity {
         left.setOrientation(LinearLayout.VERTICAL);
         streamBtn = hudButton("图传开", this::toggleStream);
         left.addView(streamBtn); left.addView(space(dp(10)));
+        camBtn = hudButton(camLabel(), this::toggleCam);
+        left.addView(camBtn); left.addView(space(dp(10)));
         left.addView(hudButton("相册", this::showAlbum)); left.addView(space(dp(10)));
         left.addView(hudButton("灯效", this::showLightPanel)); left.addView(space(dp(10)));
         left.addView(hudButton("控制台", this::showConsole));
@@ -327,11 +343,9 @@ public class MainActivity extends Activity {
 
     private void updateTelemetry(Map<String, Float> m) {
         Float batF = m.get("bat"), hF = m.get("h"), tF = m.get("time");
-        StringBuilder sb = new StringBuilder();
-        sb.append(batF != null ? "电量:" + batF.intValue() + "%" : "电量:--%");
-        if (hF != null) sb.append(" 高度:").append(hF.intValue()).append("dm");
-        if (tF != null && tF > 0) sb.append(" ⏱").append(tF.intValue()).append("s");
-        batPill.setText(sb.toString());
+        batteryView.setBattery(batF == null ? -1 : batF.intValue());
+        htText.setText("h:" + (hF != null ? Math.round(hF) : "--") + "dm  t:"
+                + (tF != null && tF > 0 ? Math.round(tF) : 0) + "s");
 
         // 姿态仪
         if (tello.connected) {
@@ -442,6 +456,25 @@ public class MainActivity extends Activity {
     }
 
     // ---------------------------------------------------------------- 图传
+
+    private String camLabel() {
+        return prefs.getBoolean("downvision", false) ? "镜头:下视" : "镜头:前视";
+    }
+
+    /** RMTT 双摄：downvision 0=前视 1=下视 */
+    private void toggleCam() {
+        final boolean target = !prefs.getBoolean("downvision", false);
+        tello.commandAsync("downvision " + (target ? "1" : "0"), 3000, resp -> {
+            if (resp.toLowerCase().startsWith("ok")) {
+                prefs.edit().putBoolean("downvision", target).apply();
+                runOnUiThread(() -> {
+                    camBtn.setText(camLabel());
+                    toast(target ? "已切到下视摄像头" : "已切到前视摄像头");
+                });
+                if (streaming) runOnUiThread(this::restartStream);
+            } else runOnUiThread(() -> toast("切换失败：" + resp));
+        });
+    }
 
     private void toggleStream() {
         if (!streaming) {
@@ -741,6 +774,18 @@ public class MainActivity extends Activity {
             modeRow.addView(space(dp(6)));
         }
         col.addView(modeRow);
+
+        LinearLayout qc = new LinearLayout(this);
+        qc.setOrientation(LinearLayout.HORIZONTAL);
+        int[][] qcs = {{255,0,0},{0,255,0},{0,0,255},{255,255,0},{255,255,255},{200,0,255}};
+        String[] cns = {"红","绿","蓝","黄","白","紫"};
+        for (int i = 0; i < qcs.length; i++) {
+            final int[] cc = qcs[i];
+            qc.addView(hudButton(cns[i], () ->
+                    tello.commandAsync("EXT led " + mode[0] + " " + cc[0] + " " + cc[1] + " " + cc[2])));
+            qc.addView(space(dp(6)));
+        }
+        col.addView(qc);
 
         final int[] rgb = {0, 255, 136};
         String[] chNames = {"R", "G", "B"};
