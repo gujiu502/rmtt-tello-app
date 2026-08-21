@@ -170,19 +170,21 @@ public class MainActivity extends Activity {
         TextView tv = new TextView(this);
         tv.setText(text);
         tv.setTextColor(fg);
-        tv.setTextSize(13f);
+        tv.setTextSize(14f);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
         tv.setGravity(Gravity.CENTER);
-        tv.setPadding(dp(14), dp(8), dp(14), dp(8));
+        tv.setPadding(dp(14), dp(9), dp(14), dp(9));
         GradientDrawable gd = new GradientDrawable();
         gd.setColor(bg);
         gd.setCornerRadius(dp(16));
+        gd.setStroke(dp(1), 0xFF4FA3E3);   // 蓝色描边：任何背景都清晰可见
         tv.setBackground(gd);
         tv.setOnClickListener(v -> action.run());
         return tv;
     }
 
     private TextView hudButton(String text, Runnable action) {
-        return hudButton(text, 0xB31A222B, Color.WHITE, action);
+        return hudButton(text, 0xD9283646, Color.WHITE, action);
     }
 
     private View space(int px) {
@@ -484,7 +486,10 @@ public class MainActivity extends Activity {
                     videoRetry = 0;
                     lastVideoPackets = -1;
                     streamStartAt = System.currentTimeMillis();
-                    runOnUiThread(() -> streamBtn.setText("图传关"));
+                    runOnUiThread(() -> {
+                        streamBtn.setText("图传关");
+                        debugTv.setVisibility(View.VISIBLE);   // 流式期间常显统计
+                    });
                     startDecoder();
                 } else runOnUiThread(() -> toast("图传开启失败：" + resp));
             });
@@ -494,6 +499,7 @@ public class MainActivity extends Activity {
             if (decoder != null) decoder.stop();
             decoder = null;
             streamBtn.setText("图传开");
+            debugTv.setVisibility(prefs.getBoolean("debug_overlay", false) ? View.VISIBLE : View.GONE);
         }
     }
 
@@ -571,7 +577,8 @@ public class MainActivity extends Activity {
             main.removeCallbacks(recordTick);
             recordBtn.setText("录像");
             GradientDrawable gd = new GradientDrawable();
-            gd.setColor(0xB31A222B); gd.setCornerRadius(dp(16));
+            gd.setColor(0xD9283646); gd.setCornerRadius(dp(16));
+            gd.setStroke(dp(1), 0xFF4FA3E3);
             recordBtn.setBackground(gd);
             toast("已保存到：" + (recordDir != null ? recordDir.getAbsolutePath() : ""));
         }

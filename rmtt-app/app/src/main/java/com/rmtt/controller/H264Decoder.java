@@ -54,9 +54,14 @@ public class H264Decoder {
 
     public void stop() {
         running.set(false);
+        Thread t = thread;
+        thread = null;
         try { if (codec != null) codec.stop(); } catch (Exception ignored) {}
         try { if (codec != null) codec.release(); } catch (Exception ignored) {}
         codec = null;
+        if (t != null) {
+            try { t.join(800); } catch (Exception ignored) {}   // 等 socket 关闭再返回，防双绑定抢包
+        }
     }
 
     private static int findSc(byte[] d, int limit, int from) {
