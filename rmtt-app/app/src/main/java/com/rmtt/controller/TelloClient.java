@@ -12,10 +12,12 @@ import java.net.SocketTimeoutException;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * RMTT/Tello UDP 驱动
- * 命令 8889（请求-应答）· RC 高频通道 · 状态 8890 · 视频 11111（H264Decoder 负责）
+ * RMTT/Tello UDP 驱动 v2
+ *  - RC 固定 20Hz 持续发送（含零值）→ 松杆自动回正悬停
+ *  - 状态流统计 + 查询轮询器（battery/speed/time/height/wifi）
  */
 public class TelloClient {
 
@@ -31,12 +33,21 @@ public class TelloClient {
 
     public volatile boolean connected = false;
     public volatile boolean flying = false;
-    public volatile boolean armed = true;      // 操控开关
+    public volatile boolean armed = true;
     public volatile int speedCmS = 50;
     public volatile int lastBattery = -1;
 
-    // 摇杆目标 -100..100
     public volatile int rcA = 0, rcB = 0, rcC = 0, rcD = 0;
+
+    // 统计
+    public final AtomicLong statePackets = new AtomicLong();
+    public final AtomicLong cmdSent = new AtomicLong();
+    public volatile String lastCmdError = "";
+
+    // 最近一次状态快照（供姿态仪等 UI 读取）
+    private volatile Map<String, Float> lastState = new HashMap<>();
+    // 查询轮询结果
+    private volatile Map<String, String> queryCache = new HashMap<>();
 
     public interface StateListener { void onState(Map<String, Float> data); }
     public interface CmdLogListener { void onLog(String cmd, String resp); }
@@ -48,21 +59,29 @@ public class TelloClient {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final HandlerThread rcThread = new HandlerThread("rc");
-    private Handler rcHandler;
+    private Handler rcHandler, pollHandler;
     private final AtomicBoolean rcRunning = new AtomicBoolean(false);
+    private final AtomicBoolean pollRunning = new AtomicBoolean(false);
 
     public TelloClient() {
         rcThread.start();
         rcHandler = new Handler(rcThread.getLooper());
+        pollHandler = new Handler(rcThread.getLooper());
     }
+
+    public Map<String, Float> snapshotState() { return lastState; }
+    public Map<String, String> queryValues() { return queryCache; }
+    public float stateAgeSec() {
+        Long t = stateLastMs;
+        return t == null ? -1 : (System.currentTimeMillis() - t) / 1000f;
+    }
+    private volatile Long stateLastMs = null;
 
     private InetAddress addr() {
         try {
             if (addr == null) addr = InetAddress.getByName(DRONE_IP);
             return addr;
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
+        } catch (Exception e) { throw new RuntimeException(e); }
     }
 
     private DatagramSocket ensureCmdSocket() {
@@ -85,7 +104,6 @@ public class TelloClient {
         return rcSocket;
     }
 
-    /** 同步发送指令并等待回复——不要在主线程调用！ */
     public String sendCommand(String cmd, int timeoutMs) {
         DatagramSocket s = ensureCmdSocket();
         synchronized (cmdLock) {
@@ -93,14 +111,17 @@ public class TelloClient {
                 s.setSoTimeout(timeoutMs);
                 byte[] data = cmd.getBytes("US-ASCII");
                 s.send(new DatagramPacket(data, data.length, addr(), CMD_PORT));
+                cmdSent.incrementAndGet();
                 byte[] buf = new byte[2048];
                 DatagramPacket resp = new DatagramPacket(buf, buf.length);
                 s.receive(resp);
                 String text = new String(resp.getData(), 0, resp.getLength(), "UTF-8").trim();
+                lastCmdError = "";
                 if (onCommandLog != null) onCommandLog.onLog(cmd, text);
                 return text;
             } catch (Exception e) {
                 String text = "<无回复 " + e.getClass().getSimpleName() + ">";
+                lastCmdError = cmd + ": " + text;
                 if (onCommandLog != null) onCommandLog.onLog(cmd, text);
                 return text;
             }
@@ -109,7 +130,6 @@ public class TelloClient {
 
     public String sendCommand(String cmd) { return sendCommand(cmd, 4000); }
 
-    /** 后台线程执行指令，回调切回主线程。 */
     public void commandAsync(final String cmd, int timeoutMs, final java.util.function.Consumer<String> done) {
         new Thread(() -> {
             final String r = sendCommand(cmd, timeoutMs);
@@ -133,12 +153,16 @@ public class TelloClient {
                 String[] qs = {"sdk?", "battery?"};
                 for (String q : qs) {
                     String v = sendCommand(q, 2000);
+                    queryCache.put(q, v);
                     if (!v.contains("<")) extra.append("  ").append(q).append("=").append(v);
                     if (q.equals("battery?")) {
                         try { lastBattery = Integer.parseInt(v.trim()); } catch (Exception ignored) {}
                     }
                 }
                 startStateListener();
+                startQueryPoller();
+            } else {
+                stopQueryPoller();
             }
             String msg = connected ? "已连接" + extra : "连接失败(" + r + ")";
             if (onConnectionChanged != null) onConnectionChanged.onChange(connected, msg);
@@ -151,6 +175,7 @@ public class TelloClient {
             try { sendCommand("emergency", 1500); } catch (Exception ignored) {}
         }
         stopRcLoop();
+        stopQueryPoller();
         connected = false;
         if (stateThread != null) stateThread.interrupt();
         DatagramSocket[] socks = {cmdSocket, rcSocket, stateSocket};
@@ -158,13 +183,15 @@ public class TelloClient {
         cmdSocket = rcSocket = stateSocket = null;
     }
 
-    // ---------------------------------------------------------------- 状态
+    // ---------------------------------------------------------------- 状态流
 
     private void startStateListener() {
         if (stateThread != null && stateThread.isAlive()) return;
+        if (stateSocket != null && !stateSocket.isClosed()) return;   // 已在监听
         stateThread = new Thread(() -> {
+            DatagramSocket s = null;
             try {
-                DatagramSocket s = new DatagramSocket(null);
+                s = new DatagramSocket(null);
                 s.setReuseAddress(true);
                 s.bind(new InetSocketAddress(STATE_PORT));
                 stateSocket = s;
@@ -184,6 +211,9 @@ public class TelloClient {
                                 if (v != null) map.put(k, v);
                             }
                         }
+                        statePackets.incrementAndGet();
+                        stateLastMs = System.currentTimeMillis();
+                        lastState = map;
                         Float bat = map.get("bat");
                         if (bat != null) lastBattery = (int) (float) bat;
                         if (onState != null) onState.onState(map);
@@ -192,21 +222,54 @@ public class TelloClient {
                         break;
                     }
                 }
-            } catch (Exception ignored) { }
+            } catch (Exception ignored) {
+            } finally {
+                try { if (s != null && !s.isClosed()) s.close(); } catch (Exception ignored) {}
+                if (stateSocket == s) stateSocket = null;
+            }
         });
         stateThread.setDaemon(true);
         stateThread.start();
     }
 
-    // ---------------------------------------------------------------- RC
+    // ---------------------------------------------------------------- 查询轮询（每4s一条，避免刷爆命令通道）
+
+    private static final String[] POLLS = {"battery?", "speed?", "time?", "height?", "wifi?"};
+    private int pollIdx = 0;
+
+    private final Runnable pollTick = new Runnable() {
+        @Override public void run() {
+            if (!pollRunning.get() || !connected) return;
+            String q = POLLS[pollIdx % POLLS.length];
+            pollIdx++;
+            String v = sendCommand(q, 2500);
+            if (!v.contains("<")) {
+                queryCache.put(q, v);
+                if (q.equals("battery?")) {
+                    try { lastBattery = Integer.parseInt(v.trim()); } catch (Exception ignored) {}
+                }
+            }
+            pollHandler.postDelayed(this, 4000);
+        }
+    };
+
+    private void startQueryPoller() {
+        if (pollRunning.compareAndSet(false, true)) pollHandler.postDelayed(pollTick, 2000);
+    }
+
+    private void stopQueryPoller() {
+        pollRunning.set(false);
+        pollHandler.removeCallbacks(pollTick);
+    }
+
+    // ---------------------------------------------------------------- RC：固定20Hz持续发送（含零值）→ 松杆自动回正
 
     private final Runnable rcTick = new Runnable() {
         @Override public void run() {
             if (!rcRunning.get()) return;
-            int a = rcA, b = rcB, c = rcC, d = rcD;
-            if (connected && armed && (a != 0 || b != 0 || c != 0 || d != 0)) {
+            if (connected && armed) {
                 try {
-                    byte[] data = ("rc " + a + " " + b + " " + c + " " + d).getBytes("US-ASCII");
+                    byte[] data = ("rc " + rcA + " " + rcB + " " + rcC + " " + rcD).getBytes("US-ASCII");
                     ensureRcSocket().send(new DatagramPacket(data, data.length, addr(), CMD_PORT));
                 } catch (Exception ignored) {}
             }

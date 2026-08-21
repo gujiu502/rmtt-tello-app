@@ -2,6 +2,7 @@ package com.rmtt.controller;
 
 import android.media.MediaCodec;
 import android.media.MediaFormat;
+import android.os.Build;
 import android.view.Surface;
 
 import java.net.DatagramPacket;
@@ -10,23 +11,38 @@ import java.net.InetSocketAddress;
 import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * UDP 11111 接收 Tello/RMTT H.264 裸流 → 提取 NAL（SPS/PPS 作 csd）→ MediaCodec 硬解渲染。
+ * H.264 裸流硬解 v2：统计计数（供调试浮层）、低延迟模式、参数集带内重喂。
  */
 public class H264Decoder {
 
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final Surface surface;
     private Thread thread;
-    private MediaCodec codec;
+    private volatile MediaCodec codec;
     private long ptsUs = 0;
 
-    // 解析状态（仅解码线程访问）
+    // 统计
+    public final AtomicLong packets = new AtomicLong();
+    public final AtomicLong nalCount = new AtomicLong();
+    public final AtomicLong framesIn = new AtomicLong();
+    public final AtomicLong framesOut = new AtomicLong();
+    public volatile boolean configured = false;
+    public volatile String lastError = "";
+
     private byte[] sps, pps;
     private boolean started = false;
 
     public H264Decoder(Surface surface) { this.surface = surface; }
+
+    public String stats() {
+        return "pkt:" + packets.get() + " nal:" + nalCount.get()
+                + " in:" + framesIn.get() + " out:" + framesOut.get()
+                + " cfg:" + configured
+                + (lastError.isEmpty() ? "" : " err:" + lastError);
+    }
 
     public void start() {
         if (running.compareAndSet(false, true)) {
@@ -52,7 +68,7 @@ public class H264Decoder {
         return -1;
     }
 
-    private void trySetup() {
+    private synchronized void trySetup() {
         if (sps == null || pps == null || started) return;
         try {
             byte[] csd = new byte[sps.length + pps.length];
@@ -61,12 +77,19 @@ public class H264Decoder {
             MediaFormat f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 960, 720);
             f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 262144);
             f.setByteBuffer("csd-0", ByteBuffer.wrap(csd));
+            if (Build.VERSION.SDK_INT >= 30) {
+                try { f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1); } catch (Exception ignored) {}
+            }
             MediaCodec c = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
             c.configure(f, surface, null, 0);
             c.start();
             codec = c;
             started = true;
-        } catch (Exception ignored) { }
+            configured = true;
+            lastError = "";
+        } catch (Exception e) {
+            lastError = "configure:" + e.getClass().getSimpleName();
+        }
     }
 
     private void drain() {
@@ -77,7 +100,8 @@ public class H264Decoder {
             int out;
             try { out = c.dequeueOutputBuffer(info, 0); } catch (Exception e) { break; }
             if (out >= 0) {
-                try { c.releaseOutputBuffer(out, true); } catch (Exception e) { break; }
+                try { c.releaseOutputBuffer(out, true); framesOut.incrementAndGet(); }
+                catch (Exception e) { break; }
             } else break;
         }
     }
@@ -94,22 +118,34 @@ public class H264Decoder {
                     ib.clear();
                     ib.put(chunk);
                     c.queueInputBuffer(idx, 0, chunk.length, ptsUs, 0);
+                    framesIn.incrementAndGet();
                 } else {
                     c.queueInputBuffer(idx, 0, 0, ptsUs, 0);
                 }
             }
             drain();
-        } catch (Exception ignored) { }
+        } catch (Exception e) {
+            lastError = "feed:" + e.getClass().getSimpleName();
+        }
     }
 
     private void handle(byte[] chunk) {
+        nalCount.incrementAndGet();
         int i = 0;
         while (i < chunk.length && chunk[i] == 0) i++;
         if (i + 1 >= chunk.length) return;
         int type = chunk[i + 1] & 0x1F;
-        if (type == 7) { sps = chunk; trySetup(); }
-        else if (type == 8) { pps = chunk; trySetup(); }
-        else if (started) feed(chunk);
+        if (type == 7) {
+            sps = chunk;
+            trySetup();
+            if (started) feed(chunk);       // 带内参数集也喂给解码器
+        } else if (type == 8) {
+            pps = chunk;
+            trySetup();
+            if (started) feed(chunk);
+        } else if (started) {
+            feed(chunk);
+        }
     }
 
     private void loop() {
@@ -128,7 +164,8 @@ public class H264Decoder {
                 try { sock.receive(pkt); } catch (SocketTimeoutException e) { continue; }
                 int n = pkt.getLength();
                 if (n <= 0) continue;
-                if (accLen + n > acc.length) accLen = 0;   // 保护：积压过大丢弃重来
+                packets.incrementAndGet();
+                if (accLen + n > acc.length) accLen = 0;
                 System.arraycopy(pkt.getData(), pkt.getOffset(), acc, accLen, n);
                 accLen += n;
 
@@ -149,7 +186,8 @@ public class H264Decoder {
                     accLen -= consumedTo;
                 }
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            lastError = "loop:" + e.getClass().getSimpleName();
         } finally {
             try { if (sock != null) sock.close(); } catch (Exception ignored) {}
             try { if (codec != null) codec.stop(); } catch (Exception ignored) {}
