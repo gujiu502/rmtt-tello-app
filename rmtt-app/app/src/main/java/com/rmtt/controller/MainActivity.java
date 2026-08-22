@@ -48,7 +48,7 @@ public class MainActivity extends Activity {
     private android.content.SharedPreferences prefs;
 
     private SurfaceView surface;
-    private TextView connPill, takeoffBtn, speedBtn, recordBtn, armBtn, streamBtn;
+    private TextView connPill, takeoffBtn, speedBtn, recordBtn, armBtn;
     private TextView camBtn, htText, debugTv;
     private BatteryView batteryView;
     private AttitudeIndicator attitude;
@@ -61,6 +61,12 @@ public class MainActivity extends Activity {
     private long lastStateLog = 0;
 
     private File pendingUpload;
+
+    private boolean camBusy = false;
+    private boolean restarting = false;
+    private boolean pendingRestart = false;
+    private boolean startingVideo = false;
+    private int videoAttempts = 0;
 
     // ---------------------------------------------------------- 定时任务
 
@@ -146,8 +152,13 @@ public class MainActivity extends Activity {
             Logger.i("conn", (ok ? "OK " : "FAIL ") + msg);
             if (!ok) {
                 if (attitude != null) attitude.setVisibility(View.GONE);
-            } else if (prefs.getBoolean("downvision", false)) {
-                tello.commandAsync("downvision 1", 2000, null);
+            } else {
+                streaming = false;
+                startingVideo = false;
+                videoAttempts = 0;
+                main.postDelayed(() -> { if (tello.connected) startVideo(); }, 1200);
+                if (prefs.getBoolean("downvision", false))
+                    tello.commandAsync("downvision 1", 2000, null);
             }
         });
         tello.onState = m -> runOnUiThread(() -> {
@@ -327,31 +338,16 @@ public class MainActivity extends Activity {
             v.layout(x, dp(14), x + dp(88), dp(40));
         });
 
-        // ===== 左功能栏 =====
-        streamBtn = hudButton("图传开", this::toggleStream);
-        root.addView(streamBtn);
-        addHud(streamBtn, dp(80), dp(38), (v, W, H) ->
-                v.layout(dp(6), dp(54), dp(86), dp(92)));
-
+        // ===== 左功能栏：镜头 / 灯效（图传自动开启；控制台在更多菜单）=====
         camBtn = hudButton(camLabel(), this::toggleCam);
         root.addView(camBtn);
         addHud(camBtn, dp(80), dp(38), (v, W, H) ->
-                v.layout(dp(6), dp(100), dp(86), dp(138)));
-
-        TextView albumBtn = hudButton("相册", this::showAlbum);
-        root.addView(albumBtn);
-        addHud(albumBtn, dp(80), dp(38), (v, W, H) ->
-                v.layout(dp(6), dp(146), dp(86), dp(184)));
+                v.layout(dp(6), dp(54), dp(86), dp(92)));
 
         TextView lightBtn = hudButton("灯效", this::showLightPanel);
         root.addView(lightBtn);
         addHud(lightBtn, dp(80), dp(38), (v, W, H) ->
-                v.layout(dp(6), dp(192), dp(86), dp(230)));
-
-        TextView consoleBtn = hudButton("控制台", this::showConsole);
-        root.addView(consoleBtn);
-        addHud(consoleBtn, dp(80), dp(38), (v, W, H) ->
-                v.layout(dp(6), dp(238), dp(86), dp(276)));
+                v.layout(dp(6), dp(100), dp(86), dp(138)));
 
         // ===== 右功能栏（姿态仪左侧，避开右下摇杆）=====
         speedBtn = hudButton(speedLabel(), this::showSpeedDialog);
@@ -559,7 +555,7 @@ public class MainActivity extends Activity {
             for (int i = 0; i < 20; i++) {
                 final File f = pendingUpload;
                 if (f != null && prefs.getBoolean("auto_upload", true) && netOk()) {
-                    LogUploader.upload(f, url -> {
+                    LogUploader.upload(f, prefs.getString("gh_token", ""), url -> {
                         if (url != null) {
                             copyClip(url);
                             toast("上次日志已上传(链接已复制)：\n" + url);
@@ -636,12 +632,17 @@ public class MainActivity extends Activity {
         }
         if (!tello.flying) {
             Logger.i("fly", "takeoff...");
+            tello.flying = true;   // 乐观置位：按下立即变“一键降落”
+            runOnUiThread(() -> { if (takeoffBtn != null) takeoffBtn.setText("一键降落"); });
             tello.commandAsync("takeoff", 6000, resp -> {
                 Logger.i("fly", "takeoff => " + resp);
-                if (resp.toLowerCase().startsWith("ok")) {
-                    tello.flying = true;
-                    runOnUiThread(() -> { if (takeoffBtn != null) takeoffBtn.setText("一键降落"); });
-                } else runOnUiThread(() -> toast("起飞失败：" + resp));
+                if (!resp.toLowerCase().startsWith("ok")) {
+                    tello.flying = false;
+                    runOnUiThread(() -> {
+                        if (takeoffBtn != null) takeoffBtn.setText("一键起飞");
+                        toast("起飞失败：" + resp);
+                    });
+                }
             });
         } else doLand("land");
     }
@@ -660,49 +661,48 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------------------- 图传
 
-    private void toggleStream() {
-        if (!streaming) {
-            Logger.i("video", "streamon...");
-            tello.commandAsync("streamon", 8000, resp -> {
-                Logger.i("video", "streamon => " + resp);
-                if (resp.toLowerCase().startsWith("ok")) {
-                    streaming = true;
-                    videoRetry = 0;
-                    lastVideoPackets = -1;
-                    streamStartAt = System.currentTimeMillis();
-                    runOnUiThread(() -> {
-                        if (streamBtn != null) streamBtn.setText("图传关");
-                        if (debugTv != null) debugTv.setVisibility(View.VISIBLE);
-                    });
-                    startDecoder();
-                } else runOnUiThread(() -> toast("图传开启失败：" + resp));
-            });
-        } else {
-            Logger.i("video", "streamoff");
-            tello.commandAsync("streamoff");
-            streaming = false;
-            if (decoder != null) decoder.stop();
-            decoder = null;
-            runOnUiThread(() -> {
-                if (streamBtn != null) streamBtn.setText("图传开");
-                if (debugTv != null)
-                    debugTv.setVisibility(prefs.getBoolean("debug_overlay", false) ? View.VISIBLE : View.GONE);
-            });
-        }
-    }
-
+    /** 单飞重启：重复请求排队而不是叠加，避免快速切镜头时互相踩踏 */
     private void restartStream() {
+        if (restarting) { pendingRestart = true; return; }
+        restarting = true;
         Logger.i("video", "restart stream");
         tello.commandAsync("streamoff");
         if (decoder != null) decoder.stop();
         decoder = null;
         main.postDelayed(() -> tello.commandAsync("streamon", 8000, resp -> {
+            Logger.i("video", "re-streamon => " + resp);
             if (resp.toLowerCase().startsWith("ok")) {
                 streamStartAt = System.currentTimeMillis();
                 lastVideoPackets = -1;
                 startDecoder();
             }
+            restarting = false;
+            if (pendingRestart) { pendingRestart = false; restartStream(); }
         }), 900);
+    }
+
+    /** 连接后自动开启图传（无需手动按钮），失败自动重试至多5次 */
+    private void startVideo() {
+        if (!tello.connected || streaming || startingVideo) return;
+        if (videoAttempts >= 5) return;
+        videoAttempts++;
+        startingVideo = true;
+        Logger.i("video", "auto streamon #" + videoAttempts);
+        tello.commandAsync("streamon", 8000, resp -> {
+            Logger.i("video", "auto streamon => " + resp);
+            startingVideo = false;
+            if (resp.toLowerCase().startsWith("ok")) {
+                streaming = true;
+                videoRetry = 0;
+                lastVideoPackets = -1;
+                streamStartAt = System.currentTimeMillis();
+                runOnUiThread(() -> { if (debugTv != null) debugTv.setVisibility(View.VISIBLE); });
+                startDecoder();
+            } else {
+                runOnUiThread(() -> toast("图传自动开启失败，稍后重试"));
+                main.postDelayed(() -> startVideo(), 4000);
+            }
+        });
     }
 
     private void startDecoder() {
@@ -722,7 +722,10 @@ public class MainActivity extends Activity {
     }
 
     private void toggleCam() {
+        if (!tello.connected) { toast("未连接无人机"); return; }
+        if (camBusy || restarting) { toast("镜头切换中，请稍候…"); return; }
         final boolean target = !prefs.getBoolean("downvision", false);
+        camBusy = true;
         Logger.i("cam", "downvision -> " + (target ? "1" : "0"));
         tello.commandAsync("downvision " + (target ? "1" : "0"), 3000, resp -> {
             Logger.i("cam", "downvision => " + resp);
@@ -732,8 +735,9 @@ public class MainActivity extends Activity {
                     if (camBtn != null) camBtn.setText(camLabel());
                     toast(target ? "已切到下视摄像头" : "已切到前视摄像头");
                 });
-                if (streaming) runOnUiThread(this::restartStream);
+                if (streaming) restartStream();
             } else runOnUiThread(() -> toast("切换失败：" + resp));
+            main.postDelayed(() -> camBusy = false, 5000);   // 冷却，防连点卡死
         });
     }
 
@@ -842,14 +846,15 @@ public class MainActivity extends Activity {
     }
 
     private void showMoreMenu() {
-        String[] items = {"切换速度…", "设置…", "检查更新", "重启无人机(reboot)", "使用说明"};
+        String[] items = {"切换速度…", "控制台", "设置…", "检查更新", "重启无人机(reboot)", "使用说明"};
         new AlertDialog.Builder(this).setTitle("更多").setItems(items, (d, which) -> {
             switch (which) {
                 case 0: showSpeedDialog(); break;
-                case 1: showSettings(); break;
-                case 2: toast("正在检查更新…"); Updater.check(this, false, null); break;
-                case 3: tello.commandAsync("reboot"); break;
-                case 4: showHelp(); break;
+                case 1: showConsole(); break;
+                case 2: showSettings(); break;
+                case 3: toast("正在检查更新…"); Updater.check(this, false, null); break;
+                case 4: tello.commandAsync("reboot"); break;
+                case 5: showHelp(); break;
             }
         }).show();
     }
@@ -862,6 +867,8 @@ public class MainActivity extends Activity {
                 "摇杆模式：" + (swap ? "右手油门（已互换）" : "左手油门（默认）"),
                 "调试浮层：" + (dbg ? "开" : "关"),
                 "自动上传日志：" + (auto ? "开" : "关"),
+                "GitHub 日志令牌：" + (prefs.getString("gh_token", "").isEmpty()
+                        ? "未配置（走公共粘贴源）" : "已配置（发GitHub Issues）"),
                 "关于 / 版本"
         };
         new AlertDialog.Builder(this).setTitle("设置").setItems(items, (d, which) -> {
@@ -879,29 +886,28 @@ public class MainActivity extends Activity {
                     prefs.edit().putBoolean("auto_upload", !auto).apply();
                     toast(!auto ? "已开启自动上传日志" : "已关闭自动上传");
                     break;
-                case 3:
+                case 3: editGithubToken(); break;
+                case 4:
                     toast("RMTT操控 v" + Updater.VERSION_NAME + " (code " + Updater.VERSION_CODE + ")");
                     break;
             }
         }).show();
     }
 
-    private void showAlbum() {
-        List<File> files = new ArrayList<>();
-        File[] all = photoDir().listFiles();
-        int recCount = 0;
-        if (all != null) for (File f : all) {
-            if (f.isDirectory()) recCount++;
-            else if (f.getName().endsWith(".jpg")) files.add(f);
-        }
-        files.sort((a, b) -> Long.compare(b.lastModified(), a.lastModified()));
-        TextView tv = new TextView(this);
-        tv.setPadding(dp(20), dp(12), dp(20), dp(12));
-        tv.setText("照片目录：" + photoDir().getAbsolutePath()
-                + "\n\n照片 " + files.size() + " 张"
-                + (files.isEmpty() ? "" : "\n最新：" + files.get(0).getName())
-                + "\n录像目录 " + recCount + " 个");
-        dlg("相册（用文件管理器查看）", tv);
+    private void editGithubToken() {
+        EditText et = new EditText(this);
+        et.setHint("粘贴细粒度令牌（仅限日志仓库的 Issues 权限）");
+        et.setText(prefs.getString("gh_token", ""));
+        new AlertDialog.Builder(this).setTitle("GitHub 日志令牌")
+                .setView(et)
+                .setPositiveButton("保存", (dd, ww) -> {
+                    String tk = et.getText().toString().trim();
+                    prefs.edit().putString("gh_token", tk).apply();
+                    toast(tk.isEmpty() ? "已清空：日志走公共粘贴源"
+                            : "已保存：日志将发布到 " + LogUploader.LOG_REPO);
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private TextView label(String s) {
@@ -1070,7 +1076,7 @@ public class MainActivity extends Activity {
             File f = Logger.current();
             if (f == null) { toast("日志未初始化"); return; }
             toast("上传中…");
-            LogUploader.upload(f, url -> {
+            LogUploader.upload(f, prefs.getString("gh_token", ""), url -> {
                 if (url != null) { copyClip(url); toast("链接已复制：\n" + url); }
                 else toast("上传失败（无网络或源不可达）");
             });
