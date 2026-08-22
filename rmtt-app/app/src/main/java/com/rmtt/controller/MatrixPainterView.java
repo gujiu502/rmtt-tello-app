@@ -55,6 +55,12 @@ public class MatrixPainterView extends View {
         return false;
     }
 
+    /** 调色盘选中后同步画板预览颜色 */
+    public void setDrawColor(int c) {
+        onPaint.setColor(c);
+        invalidate();
+    }
+
     public void clear() {
         for (boolean[] row : grid) java.util.Arrays.fill(row, false);
         invalidate();

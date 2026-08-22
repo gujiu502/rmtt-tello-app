@@ -1113,6 +1113,8 @@ public class MainActivity extends Activity {
                 for (int j = 0; j < modeBtns.size(); j++)
                     modeBtns.get(j).setText((j == idx ? "[" : "") + modeNames[j] + (j == idx ? "]" : ""));
             });
+            b.setPadding(dp(8), dp(1), dp(8), dp(2));
+            b.setTextSize(13f);
             modeBtns.add(b);
             canvas.addView(b);
             kids.add(new Object[]{b, dp(78), dp(30), (HudPos) (v, W, H) -> v.layout(xx, dp(26), xx + dp(78), dp(56))});
@@ -1231,6 +1233,8 @@ public class MainActivity extends Activity {
                         if (dirBtn[0] != null) dirBtn[0].setText("方向: " + dirName[0]);
                     }).show();
         });
+        dirBtn0.setPadding(dp(8), dp(1), dp(8), dp(2));
+        dirBtn0.setTextSize(12f);
         dirBtn[0] = dirBtn0;
         canvas.addView(dirBtn0);
         kids.add(new Object[]{dirBtn0, dp(96), dp(30), (HudPos) (v, W, H) -> v.layout(dp(168), dp(428), dp(264), dp(458))});
