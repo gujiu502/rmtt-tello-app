@@ -339,6 +339,58 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Photoshop式取色器：上方饱和度/明度方格 + 下方色相条，松手回调 */
+    private class ColorPickerView extends android.view.View {
+        interface Pick { void done(int c); }
+        private final android.graphics.RectF sv = new android.graphics.RectF();
+        private final android.graphics.RectF hb = new android.graphics.RectF();
+        float hue = 15f, sat = 0.92f, val = 0.96f;
+        private final android.graphics.Paint pt = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private Pick cb;
+        private boolean inHue = false;
+        void setPick(Pick p) { cb = p; }
+        ColorPickerView(android.content.Context c) { super(c); }
+        int color() { return Color.HSVToColor(new float[]{hue, sat, val}); }
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            int bh = dp(20);
+            sv.set(dp(2), dp(2), w - dp(2), h - bh - dp(8));
+            hb.set(dp(2), h - bh, w - dp(2), h - dp(2));
+        }
+        @Override protected void onDraw(android.graphics.Canvas c) {
+            pt.setStyle(android.graphics.Paint.Style.FILL); pt.setShader(null);
+            pt.setColor(Color.HSVToColor(new float[]{hue, 1f, 1f}));
+            c.drawRect(sv, pt);
+            pt.setShader(new android.graphics.LinearGradient(sv.left, 0, sv.right, 0, 0xFFFFFFFF, 0x00FFFFFF, android.graphics.Shader.TileMode.CLAMP));
+            c.drawRect(sv, pt);
+            pt.setShader(new android.graphics.LinearGradient(0, sv.top, 0, sv.bottom, 0x00000000, 0xFF000000, android.graphics.Shader.TileMode.CLAMP));
+            c.drawRect(sv, pt);
+            pt.setShader(null);
+            int[] hc = {0xFFFF0000, 0xFFFFFF00, 0xFF00FF00, 0xFF00FFFF, 0xFF0000FF, 0xFFFF00FF, 0xFFFF0000};
+            pt.setShader(new android.graphics.LinearGradient(hb.left, 0, hb.right, 0, hc, null, android.graphics.Shader.TileMode.CLAMP));
+            c.drawRect(hb, pt);
+            pt.setShader(null);
+            pt.setStyle(android.graphics.Paint.Style.STROKE); pt.setStrokeWidth(dp(2));
+            pt.setColor(color());
+            c.drawCircle(sv.left + sat * sv.width(), sv.top + (1 - val) * sv.height(), dp(7), pt);
+            pt.setColor(0xFFFFFFFF);
+            c.drawCircle(hb.left + hue / 360f * hb.width(), hb.centerY(), dp(8), pt);
+        }
+        @Override public boolean onTouchEvent(android.view.MotionEvent e) {
+            float x = e.getX(), y = e.getY();
+            int act = e.getActionMasked();
+            if (act == android.view.MotionEvent.ACTION_DOWN) inHue = hb.contains(x, y) || Math.abs(y - hb.centerY()) < dp(12);
+            if (inHue) {
+                hue = Math.max(0f, Math.min(359.9f, (x - hb.left) / hb.width() * 360f));
+            } else {
+                sat = Math.max(0f, Math.min(1f, (x - sv.left) / sv.width()));
+                val = 1f - Math.max(0f, Math.min(1f, (y - sv.top) / sv.height()));
+            }
+            invalidate();
+            if (act == android.view.MotionEvent.ACTION_UP && cb != null) cb.done(color());
+            return true;
+        }
+    }
+
     /** 调色盘色块：填充色+选中白框 */
     private class SwatchView extends View {
         final int color;
@@ -1126,7 +1178,7 @@ public class MainActivity extends Activity {
         try {
             org.json.JSONArray arr = new org.json.JSONArray(prefs.getString("mled_patterns", "[]"));
             for (int i = 0; i < arr.length(); i++) out.add(arr.getJSONObject(i));
-        } catch (Exception ignored) {}
+        } catch (Exception e) { Logger.i("app", "!! patterns load fail: " + e); }
         return out;
     }
 
@@ -1134,6 +1186,7 @@ public class MainActivity extends Activity {
         org.json.JSONArray arr = new org.json.JSONArray();
         for (org.json.JSONObject o : list) arr.put(o);
         prefs.edit().putString("mled_patterns", arr.toString()).apply();
+        Logger.i("app", "patterns saved, count=" + list.size());
     }
 
     private static String ledCmd(int m, int r, int g, int b) {
@@ -1221,23 +1274,33 @@ public class MainActivity extends Activity {
             kids.add(new Object[]{b, dp(78), dp(30), (HudPos) (v, W, H) -> v.layout(xx, dp(26), xx + dp(78), dp(56))});
         }
 
-        final List<SwatchView> ledSw = new ArrayList<>();
-        for (int i = 0; i < PALETTE.length; i++) {
-            final int idx = i;
-            final int xx = dp(10) + (i % 6) * dp(55);
-            final int yy = dp(62) + (i / 6) * dp(38);
-            SwatchView sv = new SwatchView(this, Color.rgb(PALETTE[i][0], PALETTE[i][1], PALETTE[i][2]));
-            sv.setOnClickListener(v -> {
-                for (SwatchView s : ledSw) s.setSel(false);
-                sv.setSel(true);
-                if (!tello.connected) { toast("未连接"); return; }
-                ledCur[0] = PALETTE[idx][0]; ledCur[1] = PALETTE[idx][1]; ledCur[2] = PALETTE[idx][2];
-                if (!tello.connected) { toast("已选色，连接后按当前模式自动点亮"); return; }
-                tello.sendExt(ledCmd(mode[0], ledCur[0], ledCur[1], ledCur[2]), 1200);
-            });
-            ledSw.add(sv);
-            canvas.addView(sv);
-            kids.add(new Object[]{sv, dp(48), dp(32), (HudPos) (v, W, H) -> v.layout(xx, yy, xx + dp(48), yy + dp(32))});
+        /* 取色器：任意RGB，松手即亮；右侧实时预览 */
+        ColorPickerView cpv = new ColorPickerView(this);
+        canvas.addView(cpv);
+        kids.add(new Object[]{cpv, dp(196), dp(116), (HudPos) (v, W, H) -> v.layout(dp(10), dp(58), dp(206), dp(174))});
+        final View prevBox = new View(MainActivity.this);
+        prevBox.setBackground(new android.graphics.drawable.GradientDrawable());
+        canvas.addView(prevBox);
+        kids.add(new Object[]{prevBox, dp(34), dp(34), (HudPos) (v, W, H) -> v.layout(dp(214), dp(62), dp(248), dp(96))});
+        final TextView hexTv = new TextView(MainActivity.this);
+        hexTv.setText("#FF1E1E");
+        hexTv.setTextColor(0xFFFFFFFF); hexTv.setTextSize(13f); hexTv.setTypeface(Typeface.MONOSPACE);
+        canvas.addView(hexTv);
+        kids.add(new Object[]{hexTv, dp(90), dp(20), (HudPos) (v, W, H) -> v.layout(dp(214), dp(102), dp(304), dp(122))});
+        cpv.setPick(c -> {
+            ledCur[0] = (c >> 16) & 255; ledCur[1] = (c >> 8) & 255; ledCur[2] = c & 255;
+            hexTv.setText(String.format("#%02X%02X%02X", ledCur[0], ledCur[1], ledCur[2]));
+            android.graphics.drawable.GradientDrawable g2 = new android.graphics.drawable.GradientDrawable();
+            g2.setColor(0xFF000000 | c); g2.setCornerRadius(dp(6)); g2.setStroke(dp(2), 0xFFFFD54A);
+            prevBox.setBackground(g2);
+            if (!tello.connected) { toast("颜色已选 " + hexTv.getText() + "，连接后生效"); return; }
+            tello.sendExt(ledCmd(mode[0], ledCur[0], ledCur[1], ledCur[2]), 1200);
+        });
+        /* 初始预览填当前色 */
+        {
+            android.graphics.drawable.GradientDrawable g3 = new android.graphics.drawable.GradientDrawable();
+            g3.setColor(0xFF000000 | Color.rgb(ledCur[0], ledCur[1], ledCur[2])); g3.setCornerRadius(dp(6)); g3.setStroke(dp(2), 0xFFFFD54A);
+            prevBox.setBackground(g3);
         }
         p.btn("灯光自检", dp(10), dp(142), dp(150), dp(34), () -> {
             if (!tello.connected) { toast("未连接"); return; }
@@ -1307,6 +1370,8 @@ public class MainActivity extends Activity {
             });
         }
 
+        final TextView[] emptyHint = {null};   // 我的图案空提示，保存首个图案时移除
+
         p.btn("清屏", dp(10), dp(374), dp(70), dp(34), () -> {
             painter.clear();
             if (tello.connected) sendPattern(zeros64());
@@ -1327,10 +1392,33 @@ public class MainActivity extends Activity {
                             List<org.json.JSONObject> list = loadPatterns();
                             org.json.JSONObject o = new org.json.JSONObject();
                             o.put("n", n);
-                            o.put("c", painterPattern(painter));   // 官方 r/b/p/0 图案串
+                            String pat = painterPattern(painter);
+                            o.put("c", pat);
                             list.add(o);
                             savePatterns(list);
-                            toast("已保存：" + n + "，重开面板可见缩略图");
+                            Logger.i("app", "pattern saved: " + n + " len=" + pat.length());
+                            if (emptyHint[0] != null) {
+                                canvas.removeView(emptyHint[0]);
+                                for (int k2 = kids.size() - 1; k2 >= 0; k2--)
+                                    if (kids.get(k2)[0] == emptyHint[0]) kids.remove(k2);
+                                emptyHint[0] = null;
+                            }
+                            int idxN = list.size() - 1;
+                            if (idxN >= 0 && idxN < 8) {
+                                final String px2 = pat;
+                                final int txx = dp(10) + (idxN % 4) * dp(82);
+                                final int tyy = dp(610) + (idxN / 4) * dp(96);
+                                PatternThumbView th = new PatternThumbView(MainActivity.this, px2);
+                                th.setOnClickListener(v2 -> sendPattern(px2));
+                                th.setOnLongClickListener(v2 -> { toast("删除请长按重开面板后的缩略图"); return true; });
+                                canvas.addView(th);
+                                kids.add(new Object[]{th, dp(62), dp(62), (HudPos) (v2, W2, H2) -> v2.layout(txx, tyy, txx + dp(62), tyy + dp(62))});
+                                TextView nlb = new TextView(MainActivity.this);
+                                nlb.setText(n); nlb.setTextColor(0xFFB8C4CE); nlb.setTextSize(10f);
+                                canvas.addView(nlb);
+                                kids.add(new Object[]{nlb, dp(78), dp(14), (HudPos) (v2, W2, H2) -> v2.layout(txx, tyy + dp(64), txx + dp(78), tyy + dp(78))});
+                            }
+                            toast("已保存：" + n + "，下方立即显示");
                         } catch (Exception ignored) {}
                     })
                     .setNegativeButton("取消", null).show();
@@ -1391,6 +1479,7 @@ public class MainActivity extends Activity {
             empty.setTextColor(0xFFB8C4CE); empty.setTextSize(12f);
             canvas.addView(empty);
             kids.add(new Object[]{empty, dp(316), dp(40), (HudPos) (v, W, H) -> v.layout(dp(10), dp(610), dp(326), dp(650))});
+            emptyHint[0] = empty;
         }
         for (int i = 0; i < lib.size() && i < 8; i++) {
             final String nm = lib.get(i).optString("n", "图案" + (i + 1));
