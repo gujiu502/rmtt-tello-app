@@ -152,8 +152,8 @@ public class MainActivity extends Activity {
             Logger.i("conn", (ok ? "OK " : "FAIL ") + msg);
             if (!ok) {
                 if (attitude != null) attitude.setVisibility(View.GONE);
-                tello.sendExt("EXT led 0 0 0 0");   // 断连自动关灯省电
-                tello.sendExt("EXT mled c");
+                tello.sendExt("EXT led 0 0 0");   // 断连自动关灯省电
+                tello.sendExt("EXT mled g " + zeros64());
             } else {
                 String unit = detectUnit();
                 Logger.i("conn", "unit=" + unit);
@@ -189,8 +189,8 @@ public class MainActivity extends Activity {
         main.removeCallbacks(recordTick);
         main.removeCallbacks(videoWatchdog);
         if (decoder != null) decoder.stop();
-        tello.sendExt("EXT led 0 0 0 0");
-        tello.sendExt("EXT mled c");
+        tello.sendExt("EXT led 0 0 0");
+        tello.sendExt("EXT mled g " + zeros64());
         tello.disconnect(tello.flying);
     }
 
@@ -318,10 +318,10 @@ public class MainActivity extends Activity {
 
     /** 8×8图案缩略图：直观预览保存的点阵，点按直接点亮 */
     private class PatternThumbView extends View {
-        private final int[] px;
-        PatternThumbView(android.content.Context c, int[] pixels) {
+        private final String pat;
+        PatternThumbView(android.content.Context c, String pattern) {
             super(c);
-            this.px = pixels;
+            this.pat = pattern;
         }
         @Override protected void onDraw(android.graphics.Canvas cv) {
             android.graphics.Paint pt = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
@@ -331,9 +331,9 @@ public class MainActivity extends Activity {
             pt.setColor(0xFF3A4A5A);
             cv.drawRect(0, 0, getWidth() - 1, getHeight() - 1, pt);
             float cw = getWidth() / 8f, ch = getHeight() / 8f;
-            for (int i = 0; i < 64 && i < px.length; i++)
-                if (px[i] != 0) {
-                    pt.setColor(px[i]);
+            for (int i = 0; i < 64 && i < pat.length(); i++)
+                if (pat.charAt(i) != '0') {
+                    pt.setColor(MatrixPainterView.colorOf(pat.charAt(i)));
                     cv.drawRect((i % 8) * cw + 1, (i / 8) * ch + 1, ((i % 8) + 1) * cw - 1, ((i / 8) + 1) * ch - 1, pt);
                 }
         }
@@ -574,8 +574,8 @@ public class MainActivity extends Activity {
                 if (takeoffBtn != null) takeoffBtn.setText("一键起飞");
                 toast("检测到已落地，日志将自动上传；灯光已关闭省电");
                 queueUploadCurrent();
-                tello.sendExt("EXT led 0 0 0 0");
-                tello.sendExt("EXT mled c");
+                tello.sendExt("EXT led 0 0 0");
+                tello.sendExt("EXT mled g " + zeros64());
                 Logger.i("fly", "auto-land detected, lights off");
             }
         } else lowHeightCount = 0;
@@ -1136,49 +1136,27 @@ public class MainActivity extends Activity {
         prefs.edit().putString("mled_patterns", arr.toString()).apply();
     }
 
-    /** 点亮点阵（多色）：按颜色分组，每组先 EXT mled gc 设色再逐点点亮 */
-    private void sendPattern(final int[] cols) {
-        if (!tello.connected) { toast("未连接无人机"); return; }
-        if (cols == null || cols.length < 64) { toast("图案数据无效"); return; }
-        boolean any = false;
-        for (int c : cols) if (c != 0) { any = true; break; }
-        if (!any) { toast("画板是空的"); return; }
-        tello.sendExt("EXT mled c", 400);
-        new Thread(() -> {
-            java.util.List<int[]> groups = new ArrayList<>();   // 出现顺序的颜色组 {r,g,b}
-            for (int v : cols) {
-                int c = v & 0xFFFFFF;
-                if (c == 0) continue;
-                boolean has = false;
-                for (int[] g : groups)
-                    if (((g[0] << 16) | (g[1] << 8) | g[2]) == c) { has = true; break; }
-                if (!has) groups.add(new int[]{(c >> 16) & 255, (c >> 8) & 255, c & 255});
-            }
-            int n = 0;
-            for (int[] gc2 : groups) {
-                tello.sendExt("EXT mled gc " + gc2[0] + " " + gc2[1] + " " + gc2[2], 400);
-                for (int y = 0; y < 8; y++)
-                    for (int x = 0; x < 8; x++) {
-                        int c = cols[y * 8 + x] & 0xFFFFFF;
-                        if (c == ((gc2[0] << 16) | (gc2[1] << 8) | gc2[2])) {
-                            tello.sendExt("EXT mled g" + x + " " + y + " on", 150);
-                            n++;
-                            try { Thread.sleep(15); } catch (Exception ignored) {}
-                        }
-                    }
-            }
-            final int nn = n, gn = groups.size();
-            Logger.i("ext", "mled draw " + nn + " cells / " + gn + " colors");
-            runOnUiThread(() -> toast("已发送 " + nn + " 个点（" + gn + " 种颜色）"));
-        }, "mled-draw").start();
+    private static String zeros64() {
+        StringBuilder sb = new StringBuilder();
+        for (int k = 0; k < 64; k++) sb.append('0');
+        return sb.toString();
     }
 
-    private int[] painterColors(MatrixPainterView p) {
-        int[] out = new int[64];
+    /** 官方语法：EXT mled g <64字符 r/b/p/0> */
+    private void sendPattern(final String pattern) {
+        if (!tello.connected) { toast("未连接无人机"); return; }
+        if (pattern == null || pattern.length() != 64) { toast("图案数据无效"); return; }
+        new Thread(() -> {
+            tello.sendExt("EXT mled g " + pattern, 900);
+        }, "mled-send").start();
+    }
+
+    private String painterPattern(MatrixPainterView p) {
+        StringBuilder sb = new StringBuilder();
         for (int y = 0; y < 8; y++)
             for (int x = 0; x < 8; x++)
-                out[y * 8 + x] = p.cells[y][x];
-        return out;
+                sb.append(p.cells[y][x]);
+        return sb.toString();
     }
 
     private void showLightPanel() {
@@ -1239,7 +1217,13 @@ public class MainActivity extends Activity {
                 for (SwatchView s : ledSw) s.setSel(false);
                 sv.setSel(true);
                 if (!tello.connected) { toast("未连接"); return; }
-                tello.sendExt("EXT led " + mode[0] + " " + PALETTE[idx][0] + " " + PALETTE[idx][1] + " " + PALETTE[idx][2], 1200);
+                int rC = PALETTE[idx][0], gC = PALETTE[idx][1], bC = PALETTE[idx][2];
+                String cmd;
+                if (mode[0] == 0) cmd = "EXT led 0 0 0";
+                else if (mode[0] == 1) cmd = "EXT led " + rC + " " + gC + " " + bC;
+                else if (mode[0] == 3) cmd = "EXT led br 1.0 " + rC + " " + gC + " " + bC;
+                else cmd = "EXT led bl 2.0 " + rC + " " + gC + " " + bC + " 0 0 0";
+                tello.sendExt(cmd, 1200);
             });
             ledSw.add(sv);
             canvas.addView(sv);
@@ -1247,24 +1231,21 @@ public class MainActivity extends Activity {
         }
         p.btn("灯光自检", dp(10), dp(142), dp(150), dp(32), () -> {
             if (!tello.connected) { toast("未连接"); return; }
-            toast("诊断扫描中，约15秒，盯着灯看");
-            Logger.i("ext", "==== 诊断扫描开始 ====");
-            // 第一步：纯静听，看有没有人主动往这个端口灌消息
+            toast("官方语法测试中，约12秒");
+            Logger.i("ext", "==== 官方语法测试开始 ====");
             tello.listenExtOnly(3000);
-            // 第二步：序列号确认型号
             tello.commandAsync("sn?", 3000, r -> Logger.i("probe", "sn? => " + r));
-            // 第三步：对照指令
-            tello.sendExt("EXT zzz 999", 700);          // 故意非法：看错误格式
-            tello.sendExt("ext led 1 255 0 0", 700);    // 小写变体
-            tello.sendExt("LED 1 255 0 0", 700);        // 无EXT前缀大写
-            tello.sendExt("keepalive", 700);             // 我们自己发一次keepalive看回复
-            tello.sendExt("EXT led 1 255 0 0", 900);     // 标准写法对照
-            tello.sendExt("EXT mled c", 700);
-            runOnUiThread(() -> new AlertDialog.Builder(MainActivity.this).setTitle("诊断扫描")
-                    .setMessage("正在执行：静听3秒→序列号→非法指令对照→大小写变体→keepalive测试。\n\n请盯着顶部灯和点阵屏，任何反应都告诉我。")
-                    .setPositiveButton("知道了", null).show());
-            runOnUiThread(() -> new AlertDialog.Builder(MainActivity.this).setTitle("指令扫描")
-                    .setMessage("正在逐条尝试13种指令变体（约10秒）\n\n请紧盯顶部灯和点阵屏，任何闪烁都告诉我。\n每条的真实回复已记录，飞完上传日志即可定位。")
+            tello.sendExt("EXT version?", 900);
+            tello.sendExt("EXT led 255 0 0", 900);
+            tello.sendExt("EXT led br 1.0 0 0 255", 1200);
+            StringBuilder chk = new StringBuilder();
+            for (int y = 0; y < 8; y++)
+                for (int x = 0; x < 8; x++) chk.append((x + y) % 2 == 0 ? 'r' : 'b');
+            tello.sendExt("EXT mled g " + chk, 1500);
+            tello.sendExt("EXT mled s p heart", 1200);
+            tello.sendExt("EXT mled r r 1.5 RMTT-OK", 1800);
+            runOnUiThread(() -> new AlertDialog.Builder(MainActivity.this).setTitle("官方语法测试")
+                    .setMessage("按官方SDK文档测试：版本→顶灯常亮→呼吸→点阵棋盘→爱心→滚动文字。\n\n请盯着顶部灯和点阵屏！")
                     .setPositiveButton("知道了", null).show());
         });
 
@@ -1279,21 +1260,24 @@ public class MainActivity extends Activity {
         canvas.addView(painter);
         kids.add(new Object[]{painter, dp(150), dp(150), (HudPos) (v, W, H) -> v.layout(dp(10), dp(216), dp(160), dp(366))});
 
-        final int[] mxCol = {0, 205, 255};
+        /* 官方点阵只有 红(r)/蓝(b)/紫(p) 三色 */
+        final char[] mxCh = {'r', 'b', 'p'};
+        final String[] mxName = {"红", "蓝", "紫"};
+        final int[] mxRgb = {0xFFFF3030, 0xFF3060FF, 0xFFB040FF};
+        final char[] mxSel = {'r'};
         final List<SwatchView> mxSw = new ArrayList<>();
-        for (int i = 0; i < PALETTE.length; i++) {
+        for (int i = 0; i < 3; i++) {
             final int idx = i;
             final int xx = dp(168) + (i % 3) * dp(53);
             final int yy = dp(216) + (i / 3) * dp(36);
-            SwatchView sv = new SwatchView(this, Color.rgb(PALETTE[i][0], PALETTE[i][1], PALETTE[i][2]));
-            if (i == 4) sv.setSel(true);
+            SwatchView sv = new SwatchView(this, mxRgb[i]);
+            if (i == 0) sv.setSel(true);
             sv.setOnClickListener(v -> {
                 for (SwatchView s : mxSw) s.setSel(false);
                 sv.setSel(true);
-                mxCol[0] = PALETTE[idx][0]; mxCol[1] = PALETTE[idx][1]; mxCol[2] = PALETTE[idx][2];
-                painter.setDrawColor(Color.rgb(mxCol[0], mxCol[1], mxCol[2]));   // 选色后画板立即换色
-                if (!tello.connected) { toast("已选中：" + String.format("#%02X%02X%02X", mxCol[0], mxCol[1], mxCol[2]) + "（未连接）"); return; }
-                tello.sendExt("EXT mled gc " + mxCol[0] + " " + mxCol[1] + " " + mxCol[2], 1000);
+                mxSel[0] = mxCh[idx];
+                painter.setDrawColor(mxCh[idx]);
+                toast("画笔：" + mxName[idx]);
             });
             mxSw.add(sv);
             canvas.addView(sv);
@@ -1302,9 +1286,9 @@ public class MainActivity extends Activity {
 
         p.btn("清屏", dp(10), dp(374), dp(70), dp(30), () -> {
             painter.clear();
-            if (tello.connected) tello.sendExt("EXT mled c", 800);
+            if (tello.connected) sendPattern(zeros64());
         });
-        p.btn("发送绘制", dp(86), dp(374), dp(74), dp(30), () -> sendPattern(painterColors(painter)));
+        p.btn("发送绘制", dp(86), dp(374), dp(74), dp(30), () -> sendPattern(painterPattern(painter)));
         p.btn("保存图案", dp(10), dp(410), dp(150), dp(32), () -> {
             EditText nameIn = new EditText(MainActivity.this);
             nameIn.setSingleLine(true);
@@ -1320,15 +1304,7 @@ public class MainActivity extends Activity {
                             List<org.json.JSONObject> list = loadPatterns();
                             org.json.JSONObject o = new org.json.JSONObject();
                             o.put("n", n);
-                            int[] cc = painterColors(painter);
-                            StringBuilder shape = new StringBuilder();
-                            org.json.JSONArray colsJ = new org.json.JSONArray();
-                            for (int v : cc) {
-                                shape.append(v != 0 ? '1' : '0');
-                                colsJ.put(v & 0xFFFFFF);
-                            }
-                            o.put("c", shape.toString());
-                            o.put("cols", colsJ);
+                            o.put("c", painterPattern(painter));   // 官方 r/b/p/0 图案串
                             list.add(o);
                             savePatterns(list);
                             toast("已保存：" + n + "，重开面板可见缩略图");
@@ -1341,19 +1317,19 @@ public class MainActivity extends Activity {
         p.lab("点阵滚动字", dp(168), dp(360), dp(160));
         EditText input = new EditText(this);
         input.setSingleLine(true);
-        input.setHint("如 你好_RMTT");
+        input.setHint("英文/数字 如 HELLO_88");
         input.setTextColor(Color.WHITE);
         input.setHintTextColor(0xFF8A9AA8);
         input.setTextSize(13f);
         canvas.addView(input);
         kids.add(new Object[]{input, dp(158), dp(40), (HudPos) (v, W, H) -> v.layout(dp(168), dp(382), dp(326), dp(422))});
 
-        final String[] dirCode = {"sr"};
+        final String[] dirCode = {"r"};
         final String[] dirName = {"左到右"};
         final TextView[] dirBtn = new TextView[1];
         TextView dirBtn0 = hudButton("方向: 左到右", () -> {
-            final String[] opts = {"左到右", "上到下"};
-            final String[] codes = {"sr", "sd"};
+            final String[] opts = {"左到右", "右到左", "上到下", "下到上"};
+            final String[] codes = {"r", "l", "d", "u"};
             new AlertDialog.Builder(MainActivity.this).setTitle("选择滚动方向")
                     .setItems(opts, (d, w) -> {
                         dirCode[0] = codes[w];
@@ -1370,9 +1346,12 @@ public class MainActivity extends Activity {
         p.btn("滚动", dp(272), dp(428), dp(54), dp(30), () -> {
             String tt = input.getText().toString().trim().replace(" ", "_");
             if (tt.isEmpty()) { toast("先输入文字"); return; }
+            boolean ascii = true;
+            for (char ch : tt.toCharArray()) if (ch > 127) ascii = false;
+            if (!ascii) { toast("点阵只支持英文/数字/符号（硬件限制，中文显示不了）"); return; }
+            if (tt.length() > 70) tt = tt.substring(0, 70);
             if (!tello.connected) { toast("未连接"); return; }
-            tello.sendExt("EXT mled gc " + mxCol[0] + " " + mxCol[1] + " " + mxCol[2], 600);
-            tello.sendExt("EXT mled " + dirCode[0] + " " + tt, 1500);
+            tello.sendExt("EXT mled " + dirCode[0] + " " + mxSel[0] + " 1.5 " + tt, 1800);
         });
 
                 // ================= 分界线 =================
@@ -1390,18 +1369,13 @@ public class MainActivity extends Activity {
         }
         for (int i = 0; i < lib.size() && i < 8; i++) {
             final String nm = lib.get(i).optString("n", "图案" + (i + 1));
-            final int[] disp = new int[64];
-            org.json.JSONArray cj = lib.get(i).optJSONArray("cols");
-            if (cj != null) {
-                for (int k = 0; k < 64 && k < cj.length(); k++)
-                    disp[k] = cj.optInt(k, 0) == 0 ? 0 : 0xFF000000 | cj.optInt(k, 0);
-            } else {
-                String cs0 = lib.get(i).optString("c", "");
-                int tint = Color.rgb(lib.get(i).optInt("r", 0), lib.get(i).optInt("g", 205), lib.get(i).optInt("b", 255));
-                for (int k = 0; k < 64 && k < cs0.length(); k++)
-                    if (cs0.charAt(k) == '1') disp[k] = tint;
+            String pat = lib.get(i).optString("c", "");
+            if (pat.length() == 64 && pat.indexOf("1") >= 0 && pat.indexOf("r") < 0 && pat.indexOf("b") < 0 && pat.indexOf("p") < 0) {
+                StringBuilder nb = new StringBuilder();   // 旧0/1格式 → 紫
+                for (int k = 0; k < 64; k++) nb.append(pat.charAt(k) == '1' ? 'p' : '0');
+                pat = nb.toString();
             }
-            final int[] px = disp;
+            final String px = pat;
             final int xx = dp(10) + (i % 4) * dp(82);
             final int yy = dp(500) + (i / 4) * dp(96);
             PatternThumbView thumb = new PatternThumbView(this, px);
@@ -1445,10 +1419,12 @@ public class MainActivity extends Activity {
     }
 
     private void showPresetMenu() {
-        String[] names = new String[10];
-        for (int i = 0; i < 10; i++) names[i] = "预设图案 " + i;
-        new AlertDialog.Builder(this).setTitle("选择预设图案").setItems(names, (d, which) ->
-                tello.commandAsync("EXT mled p " + which)).show();
+        final String[] names = {"紫色爱心", "红色 R", "蓝色 T", "紫色 !"};
+        final String[][] codes = {{"p", "heart"}, {"r", "R"}, {"b", "T"}, {"p", "!"}};
+        new AlertDialog.Builder(this).setTitle("静态图案（官方 s 指令）").setItems(names, (d, which) -> {
+            if (!tello.connected) { toast("未连接"); return; }
+            tello.sendExt("EXT mled s " + codes[which][0] + " " + codes[which][1], 1200);
+        }).show();
     }
 
     private void showConsole() {

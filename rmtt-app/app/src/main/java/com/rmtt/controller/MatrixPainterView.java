@@ -6,12 +6,12 @@ import android.graphics.Paint;
 import android.view.MotionEvent;
 import android.view.View;
 
-/** RMTT 8×8 多色点阵绘制器：点击切换、拖动涂色，每一格独立记住颜色。 */
+/** RMTT 8×8 点阵绘制器：官方字符集 'r'(红) 'b'(蓝) 'p'(紫) '0'(灭)，每格独立。 */
 public class MatrixPainterView extends View {
 
-    /** 0=熄灭，否则该格颜色(ARGB) */
-    public final int[][] cells = new int[8][8];
-    private int curColor = 0xFF25C6F0;
+    /** 每格一个字符：'0'/'r'/'b'/'p' */
+    public final char[][] cells = new char[8][8];
+    private char curColor = 'r';
     private final Paint offPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint linePaint = new Paint();
     private float cell = 1f;
@@ -21,11 +21,20 @@ public class MatrixPainterView extends View {
         offPaint.setColor(0xFF20272E);
         linePaint.setColor(0xFF39434D);
         linePaint.setStrokeWidth(2f);
+        for (int y = 0; y < 8; y++)
+            for (int x = 0; x < 8; x++) cells[y][x] = '0';
     }
 
-    /** 调色盘选中后切换"画笔"颜色，已画的格子保留原色 */
-    public void setDrawColor(int c) {
+    /** 画笔颜色：'r'/'b'/'p' */
+    public void setDrawColor(char c) {
         curColor = c;
+    }
+
+    public static int colorOf(char ch) {
+        if (ch == 'r') return 0xFFFF3030;
+        if (ch == 'b') return 0xFF3060FF;
+        if (ch == 'p') return 0xFFB040FF;
+        return 0xFF20272E;
     }
 
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
@@ -37,7 +46,7 @@ public class MatrixPainterView extends View {
         Paint cp = new Paint(Paint.ANTI_ALIAS_FLAG);
         for (int y = 0; y < 8; y++)
             for (int x = 0; x < 8; x++) {
-                cp.setColor(cells[y][x] != 0 ? cells[y][x] : 0xFF20272E);
+                cp.setColor(colorOf(cells[y][x]));
                 canvas.drawRect(x * cell + 1, y * cell + 1, (x + 1) * cell - 1, (y + 1) * cell - 1, cp);
             }
         for (int i = 0; i <= 8; i++) {
@@ -49,7 +58,7 @@ public class MatrixPainterView extends View {
     private void paintAt(MotionEvent e, Boolean turnOn) {
         int x = Math.max(0, Math.min(7, (int) (e.getX() / cell)));
         int y = Math.max(0, Math.min(7, (int) (e.getY() / cell)));
-        if (turnOn == null) cells[y][x] = cells[y][x] != 0 ? 0 : curColor;
+        if (turnOn == null) cells[y][x] = cells[y][x] != '0' ? '0' : curColor;
         else if (turnOn) cells[y][x] = curColor;
         invalidate();
     }
@@ -63,7 +72,7 @@ public class MatrixPainterView extends View {
     }
 
     public void clear() {
-        for (int[] row : cells) java.util.Arrays.fill(row, 0);
+        for (char[] row : cells) java.util.Arrays.fill(row, '0');
         invalidate();
     }
 }
