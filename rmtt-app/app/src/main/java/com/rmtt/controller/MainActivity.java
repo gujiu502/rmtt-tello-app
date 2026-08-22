@@ -155,6 +155,9 @@ public class MainActivity extends Activity {
                 tello.sendExt("EXT led 0 0 0 0");   // 断连自动关灯省电
                 tello.sendExt("EXT mled c");
             } else {
+                String unit = detectUnit();
+                Logger.i("conn", "unit=" + unit);
+                toast("已连接 " + unit);
                 streaming = false;
                 startingVideo = false;
                 videoAttempts = 0;
@@ -168,6 +171,9 @@ public class MainActivity extends Activity {
         });
 
         tello.startRcLoop();
+        // 读WiFi SSID需要定位权限（安卓8+），静默请求一次
+        if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION}, 100);
         main.postDelayed(connectRunnable, 600);
         main.postDelayed(videoWatchdog, 6000);
 
@@ -950,7 +956,7 @@ public class MainActivity extends Activity {
     }
 
     private void showMoreMenu() {
-        String[] items = {"切换速度…", "控制台", "设置…", "检查更新", "重启无人机(reboot)", "使用说明"};
+        String[] items = {"切换速度…", "控制台", "设置…", "检查更新", "重启无人机(reboot)", "使用说明", "我的机器(RMTT-NOx)…", "WiFi连接帮助"};
         new AlertDialog.Builder(this).setTitle("更多").setItems(items, (d, which) -> {
             switch (which) {
                 case 0: showSpeedDialog(); break;
@@ -959,8 +965,100 @@ public class MainActivity extends Activity {
                 case 3: toast("正在检查更新…"); Updater.check(this, false, null); break;
                 case 4: tello.commandAsync("reboot"); break;
                 case 5: showHelp(); break;
+                case 6: pickUnit(); break;
+                case 7: wifiHelper(); break;
             }
         }).show();
+    }
+
+    /** 识别当前连接的无人机：优先读WiFi SSID，失败用手动设定 */
+    private String detectUnit() {
+        try {
+            android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(android.content.Context.WIFI_SERVICE);
+            String ssid = wm.getConnectionInfo().getSSID();
+            if (ssid != null) {
+                ssid = ssid.replace("\"", "").trim();
+                if (ssid.toUpperCase().startsWith("RMTT")) {
+                    prefs.edit().putString("unit_name", ssid).apply();
+                    return ssid;
+                }
+            }
+        } catch (Exception ignored) {}
+        return prefs.getString("unit_name", "未知机器");
+    }
+
+    /** 手动指定当前使用的机器编号 */
+    private void pickUnit() {
+        final String[] opts = {"RMTT-NO1", "RMTT-NO2", "RMTT-NO3", "手动输入…"};
+        new AlertDialog.Builder(this).setTitle("我当前用的是哪台？")
+                .setItems(opts, (d, w) -> {
+                    if (w < 3) {
+                        prefs.edit().putString("unit_name", opts[w]).apply();
+                        toast("已记录：" + opts[w] + "，日志会带上编号");
+                    } else {
+                        EditText in = new EditText(this);
+                        in.setSingleLine(true);
+                        in.setHint("如 RMTT-NO4");
+                        in.setTextColor(Color.WHITE);
+                        in.setHintTextColor(0xFF8A9AA8);
+                        new AlertDialog.Builder(this).setTitle("输入机器名").setView(in)
+                                .setPositiveButton("保存", (d2, w2) -> {
+                                    String n = in.getText().toString().trim();
+                                    if (!n.isEmpty()) {
+                                        prefs.edit().putString("unit_name", n).apply();
+                                        toast("已记录：" + n);
+                                    }
+                                }).setNegativeButton("取消", null).show();
+                    }
+                }).show();
+    }
+
+    /** WiFi连接帮助：预填通用密码，推送系统建议网络 */
+    private void wifiHelper() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(10), dp(20), dp(0));
+        TextView tip = new TextView(this);
+        tip.setText("手机需连接到无人机的WiFi才能控制。\n通用密码已内置，点「推送给系统」后下拉通知栏确认自动连接。");
+        tip.setTextColor(Color.WHITE); tip.setTextSize(13f);
+        box.addView(tip);
+        EditText sIn = new EditText(this); sIn.setSingleLine(true); sIn.setHint("WiFi名称");
+        sIn.setText(prefs.getString("unit_ssid", "RMTT-NO3"));
+        sIn.setTextColor(Color.WHITE); sIn.setHintTextColor(0xFF8A9AA8);
+        box.addView(sIn);
+        EditText pIn = new EditText(this); pIn.setSingleLine(true); pIn.setHint("密码");
+        pIn.setText(prefs.getString("wifi_pass", "12345678900"));
+        pIn.setTextColor(Color.WHITE); pIn.setHintTextColor(0xFF8A9AA8);
+        box.addView(pIn);
+        new AlertDialog.Builder(this).setTitle("WiFi连接帮助")
+                .setView(box)
+                .setPositiveButton("推送给系统", (d, w) -> {
+                    String ssid = sIn.getText().toString().trim();
+                    String pass = pIn.getText().toString().trim();
+                    if (ssid.isEmpty()) { toast("名称不能为空"); return; }
+                    prefs.edit().putString("unit_ssid", ssid).putString("wifi_pass", pass).apply();
+                    pushWifiSuggestion(ssid, pass);
+                })
+                .setNegativeButton("关闭", null).show();
+    }
+
+    private void pushWifiSuggestion(String ssid, String pass) {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(android.content.Context.WIFI_SERVICE);
+                java.util.ArrayList<android.net.wifi.WifiNetworkSuggestion> list = new java.util.ArrayList<>();
+                list.add(new android.net.wifi.WifiNetworkSuggestion.Builder()
+                        .setSsid(ssid)
+                        .setWpa2Passphrase(pass)
+                        .build());
+                int r = wm.addNetworkSuggestions(list);
+                toast(r == 0 ? "已推送 " + ssid + "，下拉通知栏确认连接" : "系统返回码:" + r);
+            } else {
+                toast("请到 系统设置-WiFi 手动连接 " + ssid);
+            }
+        } catch (Exception e) {
+            toast("推送失败：" + e.getMessage());
+        }
     }
 
     private void showSettings() {
