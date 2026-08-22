@@ -28,8 +28,8 @@ import java.net.URL;
 public class Updater {
 
     /** 发版时同步递增：AndroidManifest versionCode/versionName + 仓库根 update.json */
-    public static final int VERSION_CODE = 31;
-    public static final String VERSION_NAME = "1.30";
+    public static final int VERSION_CODE = 32;
+    public static final String VERSION_NAME = "1.31";
 
     private static final String RAW_GITHUB = "https://raw.githubusercontent.com/gujiu502/rmtt-tello-app/main/";
     private static final String RAW_CDN = "https://cdn.jsdelivr.net/gh/gujiu502/rmtt-tello-app@main/";
@@ -68,7 +68,7 @@ public class Updater {
     public static void check(final Activity act, final boolean silent, final CheckCb extra) {
         new Thread(() -> {
             String json = null;
-            String[] bases = {RAW_GITHUB, RAW_CDN};
+            String[] bases = {RAW_GITHUB, RELEASE_LATEST, RAW_CDN};
             for (String base : bases) {
                 json = httpGet(base + "update.json", 5000);
                 if (json != null) break;
