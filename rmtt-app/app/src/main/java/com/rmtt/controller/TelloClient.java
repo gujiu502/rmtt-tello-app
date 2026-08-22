@@ -34,6 +34,8 @@ public class TelloClient {
     public volatile boolean connected = false;
     public volatile boolean flying = false;
     public volatile boolean armed = true;
+    /** 正在执行自动降落：期间锁上推油门、中央键只重复降落 */
+    public volatile boolean landing = false;
     public volatile int speedCmS = 50;
     public volatile int lastBattery = -1;
 

@@ -480,7 +480,7 @@ public class MainActivity extends Activity {
         String[] tlNames = {"说明", "翻转", "掌上降落", "更多"};
         int[] tlW = {dp(62), dp(62), dp(98), dp(62)};
         Runnable[] tlAct = {this::showHelp, this::showFlipMenu,
-                () -> doLand("palm land"), this::showMoreMenu};
+                () -> doLand("land"), this::showMoreMenu};   // SDK无palm指令：land的下视传感器会轻落在掌心
         int cur = dp(8);
         for (int i = 0; i < tlNames.length; i++) {
             final int x = cur, w = tlW[i];
@@ -598,6 +598,7 @@ public class MainActivity extends Activity {
         TextView emergencyBtn = hudButton("紧急停止", 0xFFC62828, () -> {
             Logger.i("fly", "EMERGENCY");
             tello.flying = false;
+                    tello.landing = false;
             if (takeoffBtn != null) takeoffBtn.setText("一键起飞");
             tello.commandAsync("emergency");
         });
@@ -635,10 +636,12 @@ public class MainActivity extends Activity {
     }
 
     private void applyStick(int x, int y, boolean left) {
+        int thr = y;
+        if (tello.landing && thr > 0) thr = 0;   // 降落保护：禁止上推打断自动降落
         boolean swap = prefs.getBoolean("swap_sticks", false);
         if (!swap) {
-            if (left) { tello.rcC = y; tello.rcD = x; }
-            else      { tello.rcB = y; tello.rcA = x; }
+            if (left) { tello.rcC = thr; tello.rcD = x; }
+            else      { tello.rcB = thr; tello.rcA = x; }
         } else {
             if (left) { tello.rcB = y; tello.rcA = x; }
             else      { tello.rcC = y; tello.rcD = x; }
@@ -665,6 +668,7 @@ public class MainActivity extends Activity {
             if (hF != null && hF <= 2) lowHeightCount++; else lowHeightCount = 0;
             if (lowHeightCount >= 25) {
                 tello.flying = false;
+                    tello.landing = false;
                 lowHeightCount = 0;
                 if (takeoffBtn != null) takeoffBtn.setText("一键起飞");
                 toast("检测到已落地，日志将自动上传；灯光已关闭省电");
@@ -830,7 +834,7 @@ public class MainActivity extends Activity {
         if (tello.lastBattery >= 0 && tello.lastBattery < 10) {
             toast("电量过低（" + tello.lastBattery + "%），禁止起飞"); return;
         }
-        if (!tello.flying) {
+        if (tello.landing || tello.flying) {   // 空中或降落中：只允许降落，绝不空中起飞
             Logger.i("fly", "takeoff...");
             tello.flying = true;   // 乐观置位：按下立即变“一键降落”
             runOnUiThread(() -> { if (takeoffBtn != null) takeoffBtn.setText("一键降落"); });
@@ -838,6 +842,7 @@ public class MainActivity extends Activity {
                 Logger.i("fly", "takeoff => " + resp);
                 if (!resp.toLowerCase().startsWith("ok")) {
                     tello.flying = false;
+                    tello.landing = false;
                     runOnUiThread(() -> {
                         if (takeoffBtn != null) takeoffBtn.setText("一键起飞");
                         toast("起飞失败：" + resp);
@@ -848,15 +853,32 @@ public class MainActivity extends Activity {
     }
 
     private void doLand(String cmd) {
+        if (tello.landing) { toast("正在降落…"); return; }
         Logger.i("fly", cmd);
         queueUploadCurrent();
-        tello.flying = false;
-        if (takeoffBtn != null) takeoffBtn.setText("一键起飞");
+        tello.landing = true;
         tello.zeroRc();
+        runOnUiThread(() -> { if (takeoffBtn != null) takeoffBtn.setText("降落中…"); });
+        attemptLand(cmd, 1);
+        new android.os.Handler(android.os.Looper.getMainLooper())
+                .postDelayed(() -> tello.landing = false, 15000);   // 兜底解锁
+    }
+
+    private void attemptLand(final String cmd, final int tries) {
         tello.commandAsync(cmd, 8000, resp -> {
-            Logger.i("fly", cmd + " => " + resp);
-            if (!resp.toLowerCase().startsWith("ok"))
-                runOnUiThread(() -> toast(cmd + " 回复：" + resp));
+            Logger.i("fly", cmd + "(#" + tries + ") => " + resp);
+            boolean ok = resp.toLowerCase().startsWith("ok");
+            if (ok) return;   // 保持降落态直到遥测判定落地
+            if (tries < 3) {
+                new android.os.Handler(android.os.Looper.getMainLooper())
+                        .postDelayed(() -> { if (tello.landing) attemptLand(cmd, tries + 1); }, 800);
+            } else {
+                tello.landing = false;   // 彻底失败：恢复空中按钮，可再按一次
+                runOnUiThread(() -> {
+                    if (takeoffBtn != null) takeoffBtn.setText(tello.flying ? "一键降落" : "一键起飞");
+                    toast("降落指令失败，请再按一次");
+                });
+            }
         });
     }
 
