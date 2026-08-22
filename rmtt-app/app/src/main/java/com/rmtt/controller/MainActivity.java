@@ -318,13 +318,10 @@ public class MainActivity extends Activity {
 
     /** 8×8图案缩略图：直观预览保存的点阵，点按直接点亮 */
     private class PatternThumbView extends View {
-        private final String cells;
-        private final int tint;
-        PatternThumbView(android.content.Context c, String cs) { this(c, cs, 0xFF35C6F0); }
-        PatternThumbView(android.content.Context c, String cs, int col) {
+        private final int[] px;
+        PatternThumbView(android.content.Context c, int[] pixels) {
             super(c);
-            this.cells = cs;
-            this.tint = col;
+            this.px = pixels;
         }
         @Override protected void onDraw(android.graphics.Canvas cv) {
             android.graphics.Paint pt = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
@@ -334,12 +331,11 @@ public class MainActivity extends Activity {
             pt.setColor(0xFF3A4A5A);
             cv.drawRect(0, 0, getWidth() - 1, getHeight() - 1, pt);
             float cw = getWidth() / 8f, ch = getHeight() / 8f;
-            for (int y = 0; y < 8; y++)
-                for (int x = 0; x < 8; x++)
-                    if (cells.charAt(y * 8 + x) == '1') {
-                        pt.setColor(tint);
-                        cv.drawRect(x * cw + 1, y * ch + 1, (x + 1) * cw - 1, (y + 1) * ch - 1, pt);
-                    }
+            for (int i = 0; i < 64 && i < px.length; i++)
+                if (px[i] != 0) {
+                    pt.setColor(px[i]);
+                    cv.drawRect((i % 8) * cw + 1, (i / 8) * ch + 1, ((i % 8) + 1) * cw - 1, ((i / 8) + 1) * ch - 1, pt);
+                }
         }
     }
 
@@ -1140,34 +1136,49 @@ public class MainActivity extends Activity {
         prefs.edit().putString("mled_patterns", arr.toString()).apply();
     }
 
-    /** 点亮点阵：先设色再逐点点亮，语法 EXT mled g<x> <y> on */
-    private void sendPattern(String cells, final int[] col) {
+    /** 点亮点阵（多色）：按颜色分组，每组先 EXT mled gc 设色再逐点点亮 */
+    private void sendPattern(final int[] cols) {
         if (!tello.connected) { toast("未连接无人机"); return; }
-        if (cells == null || cells.length() < 64) { toast("图案数据无效"); return; }
-        tello.sendExt("EXT mled gc " + col[0] + " " + col[1] + " " + col[2], 800);
+        if (cols == null || cols.length < 64) { toast("图案数据无效"); return; }
+        boolean any = false;
+        for (int c : cols) if (c != 0) { any = true; break; }
+        if (!any) { toast("画板是空的"); return; }
         tello.sendExt("EXT mled c", 400);
-        final String cs = cells;
         new Thread(() -> {
+            java.util.List<int[]> groups = new ArrayList<>();   // 出现顺序的颜色组 {r,g,b}
+            for (int v : cols) {
+                int c = v & 0xFFFFFF;
+                if (c == 0) continue;
+                boolean has = false;
+                for (int[] g : groups)
+                    if (((g[0] << 16) | (g[1] << 8) | g[2]) == c) { has = true; break; }
+                if (!has) groups.add(new int[]{(c >> 16) & 255, (c >> 8) & 255, c & 255});
+            }
             int n = 0;
-            for (int y = 0; y < 8; y++)
-                for (int x = 0; x < 8; x++)
-                    if (cs.charAt(y * 8 + x) == '1') {
-                        tello.sendExt("EXT mled g" + x + " " + y + " on", 150);
-                        n++;
-                        try { Thread.sleep(20); } catch (Exception ignored) {}
+            for (int[] gc2 : groups) {
+                tello.sendExt("EXT mled gc " + gc2[0] + " " + gc2[1] + " " + gc2[2], 400);
+                for (int y = 0; y < 8; y++)
+                    for (int x = 0; x < 8; x++) {
+                        int c = cols[y * 8 + x] & 0xFFFFFF;
+                        if (c == ((gc2[0] << 16) | (gc2[1] << 8) | gc2[2])) {
+                            tello.sendExt("EXT mled g" + x + " " + y + " on", 150);
+                            n++;
+                            try { Thread.sleep(15); } catch (Exception ignored) {}
+                        }
                     }
-            final int nn = n;
-            Logger.i("ext", "mled draw " + nn + " cells");
-            runOnUiThread(() -> toast("已发送 " + nn + " 个点"));
+            }
+            final int nn = n, gn = groups.size();
+            Logger.i("ext", "mled draw " + nn + " cells / " + gn + " colors");
+            runOnUiThread(() -> toast("已发送 " + nn + " 个点（" + gn + " 种颜色）"));
         }, "mled-draw").start();
     }
 
-    private String painterCells(MatrixPainterView p) {
-        StringBuilder sb = new StringBuilder();
+    private int[] painterColors(MatrixPainterView p) {
+        int[] out = new int[64];
         for (int y = 0; y < 8; y++)
             for (int x = 0; x < 8; x++)
-                sb.append(p.grid[y][x] ? '1' : '0');
-        return sb.toString();
+                out[y * 8 + x] = p.cells[y][x];
+        return out;
     }
 
     private void showLightPanel() {
@@ -1295,7 +1306,7 @@ public class MainActivity extends Activity {
             painter.clear();
             if (tello.connected) tello.sendExt("EXT mled c", 800);
         });
-        p.btn("发送绘制", dp(86), dp(374), dp(74), dp(30), () -> sendPattern(painterCells(painter), mxCol));
+        p.btn("发送绘制", dp(86), dp(374), dp(74), dp(30), () -> sendPattern(painterColors(painter)));
         p.btn("保存图案", dp(10), dp(410), dp(150), dp(32), () -> {
             EditText nameIn = new EditText(MainActivity.this);
             nameIn.setSingleLine(true);
@@ -1311,8 +1322,15 @@ public class MainActivity extends Activity {
                             List<org.json.JSONObject> list = loadPatterns();
                             org.json.JSONObject o = new org.json.JSONObject();
                             o.put("n", n);
-                            o.put("c", painterCells(painter));
-                            o.put("r", mxCol[0]); o.put("g", mxCol[1]); o.put("b", mxCol[2]);
+                            int[] cc = painterColors(painter);
+                            StringBuilder shape = new StringBuilder();
+                            org.json.JSONArray colsJ = new org.json.JSONArray();
+                            for (int v : cc) {
+                                shape.append(v != 0 ? '1' : '0');
+                                colsJ.put(v & 0xFFFFFF);
+                            }
+                            o.put("c", shape.toString());
+                            o.put("cols", colsJ);
                             list.add(o);
                             savePatterns(list);
                             toast("已保存：" + n + "，重开面板可见缩略图");
@@ -1374,12 +1392,22 @@ public class MainActivity extends Activity {
         }
         for (int i = 0; i < lib.size() && i < 8; i++) {
             final String nm = lib.get(i).optString("n", "图案" + (i + 1));
-            final String cs = lib.get(i).optString("c", "");
-            final int[] pc = {lib.get(i).optInt("r", 0), lib.get(i).optInt("g", 205), lib.get(i).optInt("b", 255)};
+            final int[] disp = new int[64];
+            org.json.JSONArray cj = lib.get(i).optJSONArray("cols");
+            if (cj != null) {
+                for (int k = 0; k < 64 && k < cj.length(); k++)
+                    disp[k] = cj.optInt(k, 0) == 0 ? 0 : 0xFF000000 | cj.optInt(k, 0);
+            } else {
+                String cs0 = lib.get(i).optString("c", "");
+                int tint = Color.rgb(lib.get(i).optInt("r", 0), lib.get(i).optInt("g", 205), lib.get(i).optInt("b", 255));
+                for (int k = 0; k < 64 && k < cs0.length(); k++)
+                    if (cs0.charAt(k) == '1') disp[k] = tint;
+            }
+            final int[] px = disp;
             final int xx = dp(10) + (i % 4) * dp(82);
             final int yy = dp(500) + (i / 4) * dp(96);
-            PatternThumbView thumb = new PatternThumbView(this, cs, Color.rgb(pc[0], pc[1], pc[2]));
-            thumb.setOnClickListener(v -> sendPattern(cs, pc));
+            PatternThumbView thumb = new PatternThumbView(this, px);
+            thumb.setOnClickListener(v -> sendPattern(px));
             thumb.setOnLongClickListener(v -> {
                 new AlertDialog.Builder(MainActivity.this).setTitle("删除图案")
                         .setMessage("删除「" + nm + "」？")
