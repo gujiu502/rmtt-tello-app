@@ -265,11 +265,16 @@ public class MainActivity extends Activity {
 
     /** 手写绝对定位容器：不经过系统 gravity/measure，直接按像素钉位置 */
     private class HudLayout extends ViewGroup {
-        HudLayout(android.content.Context c) { super(c); }
+        private final List<Object[]> kids;
+
+        HudLayout(android.content.Context c, List<Object[]> kids) {
+            super(c);
+            this.kids = kids;
+        }
 
         @Override protected void onMeasure(int wm, int hm) {
             int W = MeasureSpec.getSize(wm), H = MeasureSpec.getSize(hm);
-            for (Object[] k : hudKids) {
+            for (Object[] k : kids) {
                 View v = (View) k[0];
                 int w = (Integer) k[1], h = (Integer) k[2];
                 if (w < 0) w = W;
@@ -282,7 +287,7 @@ public class MainActivity extends Activity {
 
         @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
             int W = r - l, H = b - t;
-            for (Object[] k : hudKids) {
+            for (Object[] k : kids) {
                 ((HudPos) k[3]).place((View) k[0], W, H);
             }
         }
@@ -290,7 +295,7 @@ public class MainActivity extends Activity {
 
     private void buildUi() {
         hudKids.clear();
-        HudLayout root = new HudLayout(this);
+        HudLayout root = new HudLayout(this, hudKids);
         root.setBackgroundColor(0xFF101216);
 
         // 视频层铺满
@@ -925,9 +930,8 @@ public class MainActivity extends Activity {
         return tv;
     }
 
-    // ---------------------------------------------------------- 灯效 / 点阵（v1.8 重构）
+    // ---------------------------------------------------------- 灯光 / 点阵（绝对定位画布版）
 
-    /** 读取本地保存的点阵图案：[{n:名称, c:64位0/1串}] */
     private List<org.json.JSONObject> loadPatterns() {
         List<org.json.JSONObject> out = new ArrayList<>();
         try {
@@ -943,7 +947,7 @@ public class MainActivity extends Activity {
         prefs.edit().putString("mled_patterns", arr.toString()).apply();
     }
 
-    /** 点亮一组点阵：先清屏，再逐点发送（语法：EXT mled g<x> <y> on，g与数字连写） */
+    /** 点亮点阵：先清屏再逐点发送，语法 EXT mled g<x> <y> on（g与数字连写） */
     private void sendPattern(String cells) {
         if (!tello.connected) { toast("未连接无人机"); return; }
         if (cells == null || cells.length() < 64) { toast("图案数据无效"); return; }
@@ -972,150 +976,102 @@ public class MainActivity extends Activity {
         return sb.toString();
     }
 
-    /** 重建"我的图案"按钮区 */
-    private void rebuildLib(final LinearLayout libBox) {
-        if (libBox == null) return;
-        runOnUiThread(() -> {
-            libBox.removeAllViews();
-            List<org.json.JSONObject> list = loadPatterns();
-            if (list.isEmpty()) {
-                TextView empty = new TextView(this);
-                empty.setText("还没有保存的图案：画好后点「保存图案」");
-                empty.setTextColor(0xFF8A9AA8);
-                empty.setTextSize(12f);
-                empty.setPadding(0, dp(4), 0, dp(4));
-                libBox.addView(empty);
-                return;
-            }
-            LinearLayout row = null;
-            for (int i = 0; i < list.size(); i++) {
-                if (i % 3 == 0) {
-                    row = new LinearLayout(this);
-                    row.setOrientation(LinearLayout.HORIZONTAL);
-                    libBox.addView(row);
-                }
-                final int idx = i;
-                final String name = list.get(i).optString("n", "图案" + (i + 1));
-                final String cells = list.get(i).optString("c", "");
-                TextView b = hudButton(name, () -> sendPattern(cells));
-                b.setOnLongClickListener(v -> {
-                    new AlertDialog.Builder(this).setTitle("删除图案")
-                            .setMessage("删除「" + name + "」？")
-                            .setPositiveButton("删除", (d, w) -> {
-                                List<org.json.JSONObject> cur = loadPatterns();
-                                for (int k = cur.size() - 1; k >= 0; k--)
-                                    if (name.equals(cur.get(k).optString("n", ""))) cur.remove(k);
-                                savePatterns(cur);
-                                rebuildLib(libBox);
-                            })
-                            .setNegativeButton("取消", null).show();
-                    return true;
-                });
-                row.addView(b);
-                row.addView(space(dp(6)));
-            }
-        });
-    }
-
     private void showLightPanel() {
-        ScrollView box = new ScrollView(this);
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(16), dp(10), dp(16), dp(10));
-        box.addView(col);
+        final int CW = dp(340), CH = dp(640);
+        final List<Object[]> kids = new ArrayList<>();
+        final HudLayout canvas = new HudLayout(this, kids);
+        canvas.setBackgroundColor(0xFF11161D);
 
-        // ================= 顶部 LED =================
-        col.addView(label("顶部 LED（选模式，再点颜色）"));
+        class P {
+            void btn(String txt, int x, int y, int w, int h, Runnable act) {
+                TextView b = hudButton(txt, act);
+                canvas.addView(b);
+                kids.add(new Object[]{b, w, h, (HudPos) (v, W, H) -> v.layout(x, y, x + w, y + h)});
+            }
+            void lab(String s, int x, int y, int w) {
+                TextView tv = new TextView(MainActivity.this);
+                tv.setText(s); tv.setTextColor(0xFF35C6F0); tv.setTextSize(13f); tv.setTypeface(Typeface.DEFAULT_BOLD);
+                canvas.addView(tv);
+                kids.add(new Object[]{tv, w, dp(18), (HudPos) (v, W, H) -> v.layout(x, y, x + w, y + dp(18))});
+            }
+        }
+        final P p = new P();
+
+        p.lab("顶部 LED：先选模式再点颜色", dp(10), dp(6), dp(300));
         final int[] mode = {1};
         final String[] modeNames = {"熄灭", "常亮", "闪烁", "呼吸"};
-        final List<TextView> modeButtons = new ArrayList<>();
-        LinearLayout modeRow = new LinearLayout(this);
-        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        final List<TextView> modeBtns = new ArrayList<>();
         for (int i = 0; i < 4; i++) {
             final int idx = i;
-            TextView b = hudButton((i == 1 ? "[常亮]" : modeNames[i]), () -> {
+            final int xx = dp(10) + i * dp(82);
+            TextView b = hudButton(modeNames[i], () -> {
                 mode[0] = idx;
-                for (int j = 0; j < modeButtons.size(); j++)
-                    modeButtons.get(j).setText((j == idx ? "[" : "") + modeNames[j] + (j == idx ? "]" : ""));
+                for (int j = 0; j < modeBtns.size(); j++)
+                    modeBtns.get(j).setText((j == idx ? "[" : "") + modeNames[j] + (j == idx ? "]" : ""));
             });
-            modeButtons.add(b);
-            modeRow.addView(b);
-            modeRow.addView(space(dp(6)));
+            modeBtns.add(b);
+            canvas.addView(b);
+            kids.add(new Object[]{b, dp(78), dp(30), (HudPos) (v, W, H) -> v.layout(xx, dp(28), xx + dp(78), dp(58))});
         }
-        col.addView(modeRow);
-        col.addView(space(dp(4)));
 
-        LinearLayout qc = new LinearLayout(this);
-        qc.setOrientation(LinearLayout.HORIZONTAL);
         int[][] qcs = {{255,0,0},{0,255,0},{0,0,255},{255,255,0},{255,255,255},{200,0,255}};
         String[] cns = {"红","绿","蓝","黄","白","紫"};
         for (int i = 0; i < qcs.length; i++) {
             final int[] cc = qcs[i];
-            qc.addView(hudButton(cns[i], () -> {
-                if (!tello.connected) { toast("未连接无人机"); return; }
-                int m = mode[0] == 0 ? 1 : mode[0];   // 修复：颜色强制非熄灭模式
+            final int xx = dp(10) + i * dp(55);
+            p.btn(cns[i], xx, dp(66), dp(51), dp(32), () -> {
+                if (!tello.connected) { toast("未连接"); return; }
+                int m = mode[0] == 0 ? 1 : mode[0];
                 tello.sendExt("EXT led " + m + " " + cc[0] + " " + cc[1] + " " + cc[2]);
-                Logger.i("ext", "led m" + m);
-            }));
-            qc.addView(space(dp(6)));
+            });
         }
-        col.addView(qc);
-        col.addView(space(dp(6)));
 
         final int[] rgb = {0, 255, 136};
         String[] chNames = {"R", "G", "B"};
         for (int ch = 0; ch < 3; ch++) {
             final int channel = ch;
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
+            final int yy = dp(104) + ch * dp(32);
             TextView name = new TextView(this);
             name.setText(chNames[channel]); name.setTextColor(Color.WHITE); name.setTextSize(13f);
-            name.setLayoutParams(new LinearLayout.LayoutParams(dp(24), ViewGroup.LayoutParams.WRAP_CONTENT));
-            row.addView(name);
-            final TextView value = new TextView(this);
-            value.setTextColor(Color.LTGRAY); value.setTextSize(12f);
-            value.setText("" + rgb[channel]);
-            value.setLayoutParams(new LinearLayout.LayoutParams(dp(40), ViewGroup.LayoutParams.WRAP_CONTENT));
-            row.addView(value);
+            name.setGravity(Gravity.CENTER);
+            canvas.addView(name);
+            kids.add(new Object[]{name, dp(16), dp(26), (HudPos) (v, W, H) -> v.layout(dp(10), yy, dp(26), yy + dp(26))});
+            final TextView val = new TextView(this);
+            val.setTextColor(Color.LTGRAY); val.setTextSize(12f); val.setText("" + rgb[channel]);
+            val.setGravity(Gravity.CENTER);
+            canvas.addView(val);
+            kids.add(new Object[]{val, dp(30), dp(26), (HudPos) (v, W, H) -> v.layout(dp(28), yy, dp(58), yy + dp(26))});
             SeekBar sb = new SeekBar(this);
             sb.setMax(255); sb.setProgress(rgb[channel]);
             sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                @Override public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
-                    rgb[channel] = p; value.setText("" + p);
-                }
+                @Override public void onProgressChanged(SeekBar s, int pr, boolean u) { rgb[channel] = pr; val.setText("" + pr); }
                 @Override public void onStartTrackingTouch(SeekBar s) {}
                 @Override public void onStopTrackingTouch(SeekBar s) {}
             });
-            row.addView(sb, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            col.addView(row);
+            canvas.addView(sb);
+            kids.add(new Object[]{sb, dp(260), dp(26), (HudPos) (v, W, H) -> v.layout(dp(62), yy, dp(322), yy + dp(26))});
         }
-        col.addView(hudButton("发送自定义颜色", () -> {
-            if (!tello.connected) { toast("未连接无人机"); return; }
+        p.btn("发送自定义颜色", dp(10), dp(202), dp(150), dp(34), () -> {
+            if (!tello.connected) { toast("未连接"); return; }
             int m = mode[0] == 0 ? 1 : mode[0];
             tello.sendExt("EXT led " + m + " " + rgb[0] + " " + rgb[1] + " " + rgb[2]);
-        }));
-        col.addView(space(dp(12)));
+        });
 
-        // ================= 8×8 点阵 =================
-        col.addView(label("8×8 点阵屏（画好→发送绘制，或保存成我的图案）"));
+        p.lab("8×8 点阵", dp(10), dp(244), dp(150));
         final MatrixPainterView painter = new MatrixPainterView(this);
-        col.addView(painter, new LinearLayout.LayoutParams(dp(220), dp(220)));
-        col.addView(space(dp(6)));
+        canvas.addView(painter);
+        kids.add(new Object[]{painter, dp(150), dp(150), (HudPos) (v, W, H) -> v.layout(dp(10), dp(266), dp(160), dp(416))});
 
-        LinearLayout row2 = new LinearLayout(this);
-        row2.setOrientation(LinearLayout.HORIZONTAL);
-        row2.addView(hudButton("清屏", () -> {
+        p.btn("清屏", dp(10), dp(424), dp(70), dp(32), () -> {
             painter.clear();
             if (tello.connected) tello.sendExt("EXT mled c");
-        }));
-        row2.addView(space(dp(6)));
-        row2.addView(hudButton("发送绘制", () -> sendPattern(painterCells(painter))));
-        row2.addView(space(dp(6)));
-        row2.addView(hudButton("保存图案", () -> {
-            EditText nameIn = new EditText(this);
+        });
+        p.btn("发送绘制", dp(86), dp(424), dp(74), dp(32), () -> sendPattern(painterCells(painter)));
+        p.btn("保存图案", dp(10), dp(462), dp(150), dp(34), () -> {
+            EditText nameIn = new EditText(MainActivity.this);
+            nameIn.setSingleLine(true);
             nameIn.setHint("图案名称");
-            new AlertDialog.Builder(this).setTitle("保存当前点阵")
+            new AlertDialog.Builder(MainActivity.this).setTitle("保存当前点阵")
                     .setView(nameIn)
                     .setPositiveButton("保存", (d, w) -> {
                         String n = nameIn.getText().toString().trim();
@@ -1127,46 +1083,79 @@ public class MainActivity extends Activity {
                             o.put("c", painterCells(painter));
                             list.add(o);
                             savePatterns(list);
-                            rebuildLib(libBoxRef);
-                            toast("已保存：" + n);
+                            toast("已保存：" + n + "，重新打开面板即可看到");
                         } catch (Exception ignored) {}
                     })
                     .setNegativeButton("取消", null).show();
-        }));
-        col.addView(row2);
-        col.addView(space(dp(10)));
+        });
 
-        col.addView(label("我的图案（点一下直接点亮 / 长按删除）"));
-        final LinearLayout libBox = new LinearLayout(this);
-        libBox.setOrientation(LinearLayout.VERTICAL);
-        col.addView(libBox);
-        libBoxRef = libBox;
-        rebuildLib(libBox);
-        col.addView(space(dp(8)));
+        p.lab("我的图案：点一下点亮 / 长按删除", dp(168), dp(244), dp(165));
+        List<org.json.JSONObject> lib = loadPatterns();
+        if (lib.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("(空)\n画好左侧点阵后\n点「保存图案」");
+            empty.setTextColor(0xFF8A9AA8); empty.setTextSize(11f);
+            canvas.addView(empty);
+            kids.add(new Object[]{empty, dp(158), dp(60), (HudPos) (v, W, H) -> v.layout(dp(168), dp(268), dp(326), dp(328))});
+        }
+        for (int i = 0; i < lib.size() && i < 9; i++) {
+            final String nm = lib.get(i).optString("n", "图案" + (i + 1));
+            final String cs = lib.get(i).optString("c", "");
+            final int yy = dp(268) + i * dp(38);
+            TextView b = hudButton(nm, () -> sendPattern(cs));
+            b.setOnLongClickListener(v -> {
+                new AlertDialog.Builder(MainActivity.this).setTitle("删除图案")
+                        .setMessage("删除「" + nm + "」？")
+                        .setPositiveButton("删除", (d, w) -> {
+                            List<org.json.JSONObject> cur = loadPatterns();
+                            for (int k = cur.size() - 1; k >= 0; k--)
+                                if (nm.equals(cur.get(k).optString("n", ""))) cur.remove(k);
+                            savePatterns(cur);
+                            toast("已删除，重新打开面板刷新");
+                        })
+                        .setNegativeButton("取消", null).show();
+                return true;
+            });
+            canvas.addView(b);
+            kids.add(new Object[]{b, dp(158), dp(32), (HudPos) (v, W, H) -> v.layout(dp(168), yy, dp(326), yy + dp(32))});
+        }
 
-        col.addView(label("点阵显示文字（≤20字，无空格）"));
+        p.lab("点阵显示文字（≤20字）", dp(10), dp(504), dp(220));
         EditText input = new EditText(this);
+        input.setSingleLine(true);
         input.setHint("例如 你好_RMTT");
-        col.addView(input);
-        LinearLayout row3 = new LinearLayout(this);
-        row3.setOrientation(LinearLayout.HORIZONTAL);
-        row3.addView(hudButton("滚动 s", () -> txtCmd("EXT mled s ", input)));
-        row3.addView(space(dp(6)));
-        row3.addView(hudButton("静态 sl", () -> txtCmd("EXT mled sl ", input)));
-        row3.addView(space(dp(6)));
-        row3.addView(hudButton("预设 p0-9", () -> {
-            if (!tello.connected) { toast("未连接无人机"); return; }
+        input.setTextSize(13f);
+        canvas.addView(input);
+        kids.add(new Object[]{input, dp(316), dp(40), (HudPos) (v, W, H) -> v.layout(dp(10), dp(526), dp(326), dp(566))});
+
+        p.btn("滚动 s", dp(10), dp(574), dp(96), dp(34), () -> {
+            String tt = input.getText().toString().trim().replace(" ", "_");
+            if (tt.isEmpty()) { toast("先输入文字"); return; }
+            if (!tello.connected) { toast("未连接"); return; }
+            tello.sendExt("EXT mled s " + tt);
+        });
+        p.btn("静态 sl", dp(112), dp(574), dp(96), dp(34), () -> {
+            String tt = input.getText().toString().trim().replace(" ", "_");
+            if (tt.isEmpty()) { toast("先输入文字"); return; }
+            if (!tello.connected) { toast("未连接"); return; }
+            tello.sendExt("EXT mled sl " + tt);
+        });
+        p.btn("预设 p0-9", dp(214), dp(574), dp(112), dp(34), () -> {
+            if (!tello.connected) { toast("未连接"); return; }
             String[] names = new String[10];
             for (int i = 0; i < 10; i++) names[i] = "预设图案 " + i;
-            new AlertDialog.Builder(this).setTitle("选择预设图案").setItems(names, (d, which) ->
+            new AlertDialog.Builder(MainActivity.this).setTitle("选择预设图案").setItems(names, (d, which) ->
                     tello.sendExt("EXT mled p " + which)).show();
-        }));
-        col.addView(row3);
+        });
 
-        dlg("RMTT 灯光 / 点阵", box);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(canvas, new ViewGroup.LayoutParams(CW, CH));
+        AlertDialog d = new AlertDialog.Builder(this).setTitle("RMTT 灯光 / 点阵").setView(sv)
+                .setPositiveButton("关闭", null).create();
+        d.show();
+        if (d.getWindow() != null)
+            d.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
     }
-
-    private LinearLayout libBoxRef;
 
     private void txtCmd(String prefix, EditText input) {
         String t = input.getText().toString().trim().replace(" ", "_");
