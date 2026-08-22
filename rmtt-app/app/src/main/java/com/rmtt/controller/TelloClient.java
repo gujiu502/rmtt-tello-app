@@ -106,18 +106,41 @@ public class TelloClient {
         return rcSocket;
     }
 
+    /** 该数据包是否是本条指令的回复：控制指令只认ok/error，查询指令接受短值；其余为ESP32转发的异步包，丢弃 */
+    private static boolean isReplyFor(String cmd, String t) {
+        String low = t.toLowerCase();
+        if (low.startsWith("ok") || low.startsWith("error")) return true;
+        if (cmd.trim().endsWith("?")) return t.length() <= 32 && !t.contains(";");
+        return false;
+    }
+
     public String sendCommand(String cmd, int timeoutMs) {
         DatagramSocket s = ensureCmdSocket();
         synchronized (cmdLock) {
             try {
-                s.setSoTimeout(timeoutMs);
                 byte[] data = cmd.getBytes("US-ASCII");
                 s.send(new DatagramPacket(data, data.length, addr(), CMD_PORT));
                 cmdSent.incrementAndGet();
+                long deadline = System.currentTimeMillis() + timeoutMs;
                 byte[] buf = new byte[2048];
-                DatagramPacket resp = new DatagramPacket(buf, buf.length);
-                s.receive(resp);
-                String text = new String(resp.getData(), 0, resp.getLength(), "UTF-8").trim();
+                String text = null;
+                while (text == null) {
+                    long remain = deadline - System.currentTimeMillis();
+                    if (remain <= 0) throw new java.net.SocketTimeoutException("no valid reply");
+                    s.setSoTimeout((int) Math.min(remain, 500));
+                    DatagramPacket resp = new DatagramPacket(buf, buf.length);
+                    try {
+                        s.receive(resp);
+                    } catch (java.net.SocketTimeoutException st) {
+                        continue;
+                    }
+                    String t = new String(resp.getData(), 0, resp.getLength(), "UTF-8").trim();
+                    if (!isReplyFor(cmd, t)) {
+                        if (onCommandLog != null) onCommandLog.onLog(cmd + " (忽略串扰包)", t);
+                        continue;
+                    }
+                    text = t;
+                }
                 lastCmdError = "";
                 if (onCommandLog != null) onCommandLog.onLog(cmd, text);
                 return text;
