@@ -1282,6 +1282,7 @@ public class MainActivity extends Activity {
                 for (SwatchView s : mxSw) s.setSel(false);
                 sv.setSel(true);
                 mxCol[0] = PALETTE[idx][0]; mxCol[1] = PALETTE[idx][1]; mxCol[2] = PALETTE[idx][2];
+                painter.setDrawColor(Color.rgb(mxCol[0], mxCol[1], mxCol[2]));   // 选色后画板立即换色
                 if (!tello.connected) { toast("已选中：" + String.format("#%02X%02X%02X", mxCol[0], mxCol[1], mxCol[2]) + "（未连接）"); return; }
                 tello.sendExt("EXT mled gc " + mxCol[0] + " " + mxCol[1] + " " + mxCol[2], 1000);
             });
