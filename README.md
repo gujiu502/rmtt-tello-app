@@ -5,6 +5,10 @@ RoboMaster TT / Tello EDU 开源上位机复刻：
 - `rmtt-controller/` —— **电脑网页控制台**：Python(FastAPI) + WebSocket 桥接 UDP，浏览器摇杆飞行、图传、遥测、RMTT 灯效点阵、WiFi 管理
 - `rmtt-app/` —— **安卓 App**：纯 Java 全屏图传 HUD（复刻官方操控页布局），MediaCodec 硬解，已签名 APK 一键构建
 
+## 实际运行界面
+
+![RMTT操控 App 实际运行界面](docs/ui-screenshot.jpg)
+
 > 免责声明：仅供学习研究。Tello / RoboMaster 是 DJI / Ryze 商标；本项目与官方无关。
 > 飞行安全：紧急停桨会直接坠落；电量 <20% 立即降落；室内空旷场地飞行。
 
