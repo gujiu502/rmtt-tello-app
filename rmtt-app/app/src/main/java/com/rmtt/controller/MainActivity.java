@@ -398,6 +398,8 @@ public class MainActivity extends Activity {
         private final android.graphics.Paint pt = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
         private float px = 0.12f, py = 0.88f;
         private Pick cb;
+        private Runnable live;
+        void setLive(Runnable r) { live = r; }
         MixPickView(android.content.Context c) { super(c); }
         void setPick(Pick p) { cb = p; }
         @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
@@ -416,10 +418,13 @@ public class MainActivity extends Activity {
             c.drawCircle(px * getWidth(), (1 - py) * getHeight(), dp(7), pt);
         }
         @Override public boolean onTouchEvent(android.view.MotionEvent e) {
+            if (e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN && getParent() != null)
+                getParent().requestDisallowInterceptTouchEvent(true);
             float x = e.getX(), y = e.getY();
             px = Math.max(0f, Math.min(1f, x / Math.max(1, getWidth())));
             py = Math.max(0f, Math.min(1f, 1f - y / Math.max(1, getHeight())));
             invalidate();
+            if (live != null) live.run();
             if (e.getActionMasked() == android.view.MotionEvent.ACTION_UP && cb != null)
                 cb.done(py < 0.5f && px < 0.5f ? '0' : py >= 0.5f && px < 0.5f ? 'r' : py < 0.5f && px >= 0.5f ? 'b' : 'p');
             return true;
@@ -1346,7 +1351,6 @@ public class MainActivity extends Activity {
 
         // ================= 8×8 点阵 =================
         p.lab("8×8 点阵画板", dp(10), dp(194), dp(150));
-        p.lab("点阵颜色（点亮前先选）", dp(168), dp(194), dp(165));
 
         final MatrixPainterView painter = new MatrixPainterView(this);
         canvas.addView(painter);
@@ -1360,6 +1364,7 @@ public class MainActivity extends Activity {
         canvas.addView(mixLab);
         kids.add(new Object[]{mixLab, dp(150), dp(18), (HudPos) (v, W, H) -> v.layout(dp(168), dp(196), dp(318), dp(214))});
         MixPickView mpv = new MixPickView(this);
+        mpv.setLive(() -> mixLab.setText("画笔：" + (mpv.px < 0.5f && mpv.py < 0.5f ? "橡皮(熄灭)" : mpv.px >= 0.5f && mpv.py < 0.5f ? "纯蓝" : mpv.px < 0.5f && mpv.py >= 0.5f ? "纯红" : "紫(红+蓝)")));
         mpv.setPick(c -> {
         painter.setDrawColor(c);
             if (c != '0') mxSel[0] = c;
