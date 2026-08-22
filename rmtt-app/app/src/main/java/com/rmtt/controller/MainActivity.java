@@ -280,9 +280,12 @@ public class MainActivity extends Activity {
         @Override protected void onMeasure(int wm, int hm) {
             if (fixW > 0 && fixH > 0) {
                 for (Object[] k : kids) {
+                    int w = (Integer) k[1], h = (Integer) k[2];
+                    if (w < 0) w = fixW;
+                    if (h < 0) h = fixH;
                     ((View) k[0]).measure(
-                            MeasureSpec.makeMeasureSpec(fixW, MeasureSpec.EXACTLY),
-                            MeasureSpec.makeMeasureSpec(fixH, MeasureSpec.EXACTLY));
+                            MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
+                            MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
                 }
                 setMeasuredDimension(fixW, fixH);
                 return;
@@ -1204,8 +1207,8 @@ public class MainActivity extends Activity {
                     .setNegativeButton("取消", null).show();
         });
 
-        // 右下：点阵文字
-        p.lab("点阵文字", dp(168), dp(360), dp(160));
+        // 右下：点阵滚动文字（方向下拉选择）
+        p.lab("点阵滚动字", dp(168), dp(360), dp(160));
         EditText input = new EditText(this);
         input.setSingleLine(true);
         input.setHint("如 你好_RMTT");
@@ -1215,22 +1218,32 @@ public class MainActivity extends Activity {
         canvas.addView(input);
         kids.add(new Object[]{input, dp(158), dp(40), (HudPos) (v, W, H) -> v.layout(dp(168), dp(382), dp(326), dp(422))});
 
-        p.btn("滚动 s", dp(168), dp(428), dp(76), dp(30), () -> {
-            String tt = input.getText().toString().trim().replace(" ", "_");
-            if (tt.isEmpty()) { toast("先输入文字"); return; }
-            if (!tello.connected) { toast("未连接"); return; }
-            tello.sendExt("EXT mled gc " + mxCol[0] + " " + mxCol[1] + " " + mxCol[2], 600);
-            tello.sendExt("EXT mled s " + tt, 1500);
+        final String[] dirCode = {"sr"};
+        final String[] dirName = {"左到右"};
+        final TextView[] dirBtn = new TextView[1];
+        TextView dirBtn0 = hudButton("方向: 左到右", () -> {
+            final String[] opts = {"左到右", "上到下"};
+            final String[] codes = {"sr", "sd"};
+            new AlertDialog.Builder(MainActivity.this).setTitle("选择滚动方向")
+                    .setItems(opts, (d, w) -> {
+                        dirCode[0] = codes[w];
+                        dirName[0] = opts[w];
+                        if (dirBtn[0] != null) dirBtn[0].setText("方向: " + dirName[0]);
+                    }).show();
         });
-        p.btn("静态 sl", dp(250), dp(428), dp(76), dp(30), () -> {
+        dirBtn[0] = dirBtn0;
+        canvas.addView(dirBtn0);
+        kids.add(new Object[]{dirBtn0, dp(96), dp(30), (HudPos) (v, W, H) -> v.layout(dp(168), dp(428), dp(264), dp(458))});
+
+        p.btn("滚动", dp(272), dp(428), dp(54), dp(30), () -> {
             String tt = input.getText().toString().trim().replace(" ", "_");
             if (tt.isEmpty()) { toast("先输入文字"); return; }
             if (!tello.connected) { toast("未连接"); return; }
             tello.sendExt("EXT mled gc " + mxCol[0] + " " + mxCol[1] + " " + mxCol[2], 600);
-            tello.sendExt("EXT mled sl " + tt, 1500);
+            tello.sendExt("EXT mled " + dirCode[0] + " " + tt, 1500);
         });
 
-        // ================= 分界线 =================
+                // ================= 分界线 =================
         p.line(dp(468));
 
         // ================= 我的图案（缩略图）=================
