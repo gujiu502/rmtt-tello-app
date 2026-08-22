@@ -482,12 +482,35 @@ public class MainActivity extends Activity {
                 v.layout(dp(6), dp(100), dp(86), dp(138)));
 
         // ===== 右功能栏（姿态仪左侧，避开右下摇杆）=====
-        speedBtn = hudButton(speedLabel(), this::showSpeedDialog);
-        root.addView(speedBtn);
-        addHud(speedBtn, dp(84), dp(38), (v, W, H) -> {
-            int x = W - dp(216);
-            v.layout(x, dp(54), x + dp(84), dp(92));
+        /* 速度横滑块（右摇杆上方） */
+        final TextView spdTv = new TextView(this);
+        spdTv.setText("速度:" + tello.speedCmS);
+        spdTv.setTextColor(0xFFFFFFFF); spdTv.setTextSize(12f); spdTv.setTypeface(Typeface.MONOSPACE);
+        spdTv.setGravity(Gravity.RIGHT);
+        root.addView(spdTv);
+        addHud(spdTv, dp(120), dp(20), (v, W, H) ->
+                v.layout(W - dp(236), H - dp(214), W - dp(116), H - dp(194)));
+
+        android.widget.SeekBar spdBar = new android.widget.SeekBar(this);
+        spdBar.setMax(90);
+        spdBar.setProgress(Math.max(0, Math.min(90, tello.speedCmS - 10)));
+        spdBar.getProgressDrawable().setColorFilter(0xFFFFD54A, android.graphics.PorterDuff.Mode.SRC_IN);
+        spdBar.getThumb().setColorFilter(0xFFFFD54A, android.graphics.PorterDuff.Mode.SRC_IN);
+        spdBar.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(android.widget.SeekBar s, int pr, boolean fromUser) {
+                spdTv.setText("速度:" + (pr + 10));
+            }
+            @Override public void onStartTrackingTouch(android.widget.SeekBar s) { }
+            @Override public void onStopTrackingTouch(android.widget.SeekBar s) {
+                int vs = s.getProgress() + 10;
+                tello.speedCmS = vs;
+                Logger.i("fly", "speed set " + vs);
+                if (tello.connected) tello.commandAsync("speed " + vs);
+            }
         });
+        root.addView(spdBar);
+        addHud(spdBar, dp(222), dp(30), (v, W, H) ->
+                v.layout(W - dp(236), H - dp(192), W - dp(14), H - dp(162)));
 
         TextView photoBtn = hudButton("拍照", this::takePhoto);
         root.addView(photoBtn);
@@ -521,19 +544,9 @@ public class MainActivity extends Activity {
         root.addView(takeoffBtn);
         addHud(takeoffBtn, dp(136), dp(42), (v, W, H) -> {
             int cx = W / 2 - dp(68);
-            v.layout(cx, H - dp(194), cx + dp(136), H - dp(152));
+            v.layout(cx, H - dp(182), cx + dp(136), H - dp(140));
         });
 
-        TextView stopBtn = hudButton("Stop悬停", 0xFF454545, () -> {
-            tello.zeroRc();
-            Logger.i("fly", "stop");
-            tello.commandAsync("stop");
-        });
-        root.addView(stopBtn);
-        addHud(stopBtn, dp(136), dp(36), (v, W, H) -> {
-            int cx = W / 2 - dp(68);
-            v.layout(cx, H - dp(146), cx + dp(136), H - dp(110));
-        });
 
         TextView emergencyBtn = hudButton("紧急停止", 0xFFC62828, () -> {
             Logger.i("fly", "EMERGENCY");
@@ -544,24 +557,9 @@ public class MainActivity extends Activity {
         root.addView(emergencyBtn);
         addHud(emergencyBtn, dp(136), dp(44), (v, W, H) -> {
             int cx = W / 2 - dp(68);
-            v.layout(cx, H - dp(104), cx + dp(136), H - dp(60));
+            v.layout(cx, H - dp(112), cx + dp(136), H - dp(68));
         });
 
-        armBtn = hudButton("操控:开", 0xFF157A55, () -> {
-            tello.armed = !tello.armed;
-            armBtn.setText(tello.armed ? "操控:开" : "操控:关");
-            GradientDrawable gd = new GradientDrawable();
-            gd.setColor(tello.armed ? 0xFF157A55 : 0xFF6B5310);
-            gd.setCornerRadius(dp(14));
-            gd.setStroke(dp(2), 0xFFFFD54A);
-            armBtn.setBackground(gd);
-            if (!tello.armed) tello.zeroRc();
-        });
-        root.addView(armBtn);
-        addHud(armBtn, dp(136), dp(34), (v, W, H) -> {
-            int cx = W / 2 - dp(68);
-            v.layout(cx, H - dp(54), cx + dp(136), H - dp(20));
-        });
 
         // ===== 悬浮信息层 =====
         attitude = new AttitudeIndicator(this);
@@ -1609,7 +1607,6 @@ public class MainActivity extends Activity {
                 StringBuilder sb = new StringBuilder();
                 sb.append("连接：").append(tello.connected ? "已连接" : "未连接")
                   .append(tello.flying ? "（飞行中）" : "").append("\n");
-                sb.append("操控开关：").append(tello.armed ? "开" : "关").append("\n");
                 sb.append("电量：").append(tello.lastBattery >= 0 ? tello.lastBattery + "%" : "--").append("\n");
                 sb.append("速度设定：").append(tello.speedCmS).append(" cm/s\n");
                 Float h = pf(q.get("h")), tt = pf(q.get("time")), wf = pf(q.get("wifi"));
