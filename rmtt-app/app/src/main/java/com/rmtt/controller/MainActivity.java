@@ -272,7 +272,21 @@ public class MainActivity extends Activity {
             this.kids = kids;
         }
 
+        private int fixW = -1, fixH = -1;
+
+        /** 弹窗内使用：ScrollView里测量规格为UNSPECIFIED(尺寸0)，必须钉死画布大小 */
+        void setFixedSize(int w, int h) { fixW = w; fixH = h; }
+
         @Override protected void onMeasure(int wm, int hm) {
+            if (fixW > 0 && fixH > 0) {
+                for (Object[] k : kids) {
+                    ((View) k[0]).measure(
+                            MeasureSpec.makeMeasureSpec(fixW, MeasureSpec.EXACTLY),
+                            MeasureSpec.makeMeasureSpec(fixH, MeasureSpec.EXACTLY));
+                }
+                setMeasuredDimension(fixW, fixH);
+                return;
+            }
             int W = MeasureSpec.getSize(wm), H = MeasureSpec.getSize(hm);
             for (Object[] k : kids) {
                 View v = (View) k[0];
@@ -501,7 +515,8 @@ public class MainActivity extends Activity {
                 tello.flying = false;
                 lowHeightCount = 0;
                 if (takeoffBtn != null) takeoffBtn.setText("一键起飞");
-                toast("检测到已落地，按钮已复位；灯光已关闭省电");
+                toast("检测到已落地，日志将自动上传；灯光已关闭省电");
+                queueUploadCurrent();
                 tello.sendExt("EXT led 0 0 0 0");
                 tello.sendExt("EXT mled c");
                 Logger.i("fly", "auto-land detected, lights off");
@@ -561,26 +576,48 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {}
     }
 
+    private final java.util.concurrent.atomic.AtomicBoolean logUploading =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
     private void startLogUploader() {
         Thread t = new Thread(() -> {
-            for (int i = 0; i < 20; i++) {
+            for (int i = 0; i < 60; i++) {
                 final File f = pendingUpload;
                 if (f != null && prefs.getBoolean("auto_upload", true) && netOk()) {
-                    LogUploader.upload(f, prefs.getString("gh_token", ""), url -> {
-                        if (url != null) {
-                            copyClip(url);
-                            toast("上次日志已上传(链接已复制)：\n" + url);
-                            Logger.i("log", "uploaded: " + url);
-                            pendingUpload = null;
-                        }
-                    });
+                    if (!logUploading.compareAndSet(false, true)) return;
+                    try {
+                        LogUploader.upload(f, prefs.getString("gh_token", ""), url -> {
+                            if (url != null) {
+                                copyClip(url);
+                                toast("飞行日志已上传(链接已复制)：\n" + url);
+                                Logger.i("log", "uploaded: " + url);
+                                pendingUpload = null;
+                            }
+                        });
+                    } finally {
+                        logUploading.set(false);
+                    }
                     return;
                 }
-                try { Thread.sleep(30000); } catch (Exception e) { return; }
+                if (pendingUpload == null) return;
+                try { Thread.sleep(15000); } catch (Exception e) { return; }
             }
         }, "log-watch");
         t.setDaemon(true);
         t.start();
+    }
+
+    /** 每次降落：排队上传本次日志（无网时挂起，一有网立即传） */
+    private void queueUploadCurrent() {
+        if (!prefs.getBoolean("auto_upload", true)) return;
+        try {
+            File f = Logger.current();
+            if (f != null && f.exists()) {
+                pendingUpload = f;
+                Logger.i("log", "landed → queue upload " + f.getName());
+                startLogUploader();
+            }
+        } catch (Exception ignored) {}
     }
 
     private boolean netOk() {
@@ -660,6 +697,7 @@ public class MainActivity extends Activity {
 
     private void doLand(String cmd) {
         Logger.i("fly", cmd);
+        queueUploadCurrent();
         tello.flying = false;
         if (takeoffBtn != null) takeoffBtn.setText("一键起飞");
         tello.zeroRc();
@@ -951,14 +989,14 @@ public class MainActivity extends Activity {
     private void sendPattern(String cells) {
         if (!tello.connected) { toast("未连接无人机"); return; }
         if (cells == null || cells.length() < 64) { toast("图案数据无效"); return; }
-        tello.sendExt("EXT mled c");
+        tello.sendExt("EXT mled c", 500);
         final String cs = cells;
         new Thread(() -> {
             int n = 0;
             for (int y = 0; y < 8; y++)
                 for (int x = 0; x < 8; x++)
                     if (cs.charAt(y * 8 + x) == '1') {
-                        tello.sendExt("EXT mled g" + x + " " + y + " on");
+                        tello.sendExt("EXT mled g" + x + " " + y + " on", 150);
                         n++;
                         try { Thread.sleep(25); } catch (Exception ignored) {}
                     }
@@ -981,6 +1019,7 @@ public class MainActivity extends Activity {
         final List<Object[]> kids = new ArrayList<>();
         final HudLayout canvas = new HudLayout(this, kids);
         canvas.setBackgroundColor(0xFF11161D);
+        canvas.setFixedSize(CW, CH);
 
         class P {
             void btn(String txt, int x, int y, int w, int h, Runnable act) {
@@ -1022,7 +1061,7 @@ public class MainActivity extends Activity {
             p.btn(cns[i], xx, dp(66), dp(51), dp(32), () -> {
                 if (!tello.connected) { toast("未连接"); return; }
                 int m = mode[0] == 0 ? 1 : mode[0];
-                tello.sendExt("EXT led " + m + " " + cc[0] + " " + cc[1] + " " + cc[2]);
+                tello.sendExt("EXT led " + m + " " + cc[0] + " " + cc[1] + " " + cc[2], 1200);
             });
         }
 
@@ -1054,7 +1093,20 @@ public class MainActivity extends Activity {
         p.btn("发送自定义颜色", dp(10), dp(202), dp(150), dp(34), () -> {
             if (!tello.connected) { toast("未连接"); return; }
             int m = mode[0] == 0 ? 1 : mode[0];
-            tello.sendExt("EXT led " + m + " " + rgb[0] + " " + rgb[1] + " " + rgb[2]);
+            tello.sendExt("EXT led " + m + " " + rgb[0] + " " + rgb[1] + " " + rgb[2], 1200);
+        });
+        p.btn("灯光自检", dp(166), dp(202), dp(156), dp(34), () -> {
+            if (!tello.connected) { toast("未连接"); return; }
+            toast("自检中：观察顶部灯和点阵屏");
+            Logger.i("ext", "==== 灯光自检开始 ====");
+            tello.sendExt("EXT led 1 255 0 0", 1500);   // 顶灯应亮红
+            tello.sendExt("EXT mled c", 1000);          // 点阵清空
+            tello.sendExt("EXT mled g0 0 on", 1000);    // 左上角一个点
+            tello.sendExt("EXT mled g7 7 on", 800);     // 右下角一个点
+            tello.sendExt("EXT mled p 3", 1000);        // 预设图案3
+            runOnUiThread(() -> new AlertDialog.Builder(this).setTitle("自检指令已发送")
+                    .setMessage("请观察：\n1.顶部灯是否亮红色\n2.点阵是否清空后亮两个角点\n3.最后显示预设图案\n\n无人机每条指令的回复已记录，飞完上传日志即可诊断。")
+                    .setPositiveButton("知道了", null).show());
         });
 
         p.lab("8×8 点阵", dp(10), dp(244), dp(150));
@@ -1064,7 +1116,7 @@ public class MainActivity extends Activity {
 
         p.btn("清屏", dp(10), dp(424), dp(70), dp(32), () -> {
             painter.clear();
-            if (tello.connected) tello.sendExt("EXT mled c");
+            if (tello.connected) tello.sendExt("EXT mled c", 800);
         });
         p.btn("发送绘制", dp(86), dp(424), dp(74), dp(32), () -> sendPattern(painterCells(painter)));
         p.btn("保存图案", dp(10), dp(462), dp(150), dp(34), () -> {
@@ -1132,20 +1184,20 @@ public class MainActivity extends Activity {
             String tt = input.getText().toString().trim().replace(" ", "_");
             if (tt.isEmpty()) { toast("先输入文字"); return; }
             if (!tello.connected) { toast("未连接"); return; }
-            tello.sendExt("EXT mled s " + tt);
+            tello.sendExt("EXT mled s " + tt, 1500);
         });
         p.btn("静态 sl", dp(112), dp(574), dp(96), dp(34), () -> {
             String tt = input.getText().toString().trim().replace(" ", "_");
             if (tt.isEmpty()) { toast("先输入文字"); return; }
             if (!tello.connected) { toast("未连接"); return; }
-            tello.sendExt("EXT mled sl " + tt);
+            tello.sendExt("EXT mled sl " + tt, 1500);
         });
         p.btn("预设 p0-9", dp(214), dp(574), dp(112), dp(34), () -> {
             if (!tello.connected) { toast("未连接"); return; }
             String[] names = new String[10];
             for (int i = 0; i < 10; i++) names[i] = "预设图案 " + i;
             new AlertDialog.Builder(MainActivity.this).setTitle("选择预设图案").setItems(names, (d, which) ->
-                    tello.sendExt("EXT mled p " + which)).show();
+                    tello.sendExt("EXT mled p " + which, 1500)).show();
         });
 
         ScrollView sv = new ScrollView(this);

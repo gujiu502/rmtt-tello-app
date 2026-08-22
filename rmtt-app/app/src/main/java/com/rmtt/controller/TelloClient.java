@@ -139,15 +139,42 @@ public class TelloClient {
 
     public void commandAsync(String cmd) { commandAsync(cmd, 4000, null); }
 
-    /** EXT灯效类指令即发即忘：不等回复、不占指令队列（RMTT这类指令常不回ok） */
-    public void sendExt(String cmd) {
-        try {
-            byte[] data = cmd.getBytes("US-ASCII");
-            ensureCmdSocket().send(new DatagramPacket(data, data.length, addr(), CMD_PORT));
-            cmdSent.incrementAndGet();
-        } catch (Exception e) {
-            android.util.Log.w("TelloClient", "sendExt fail: " + cmd);
-        }
+    /** EXT灯效专用通道：独立socket串行收发，回复完整记录进日志，不污染指令FIFO */
+    private DatagramSocket extSocket;
+    private final java.util.concurrent.ExecutorService extEx =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "ext");
+                t.setDaemon(true);
+                return t;
+            });
+
+    public void sendExt(String cmd) { sendExt(cmd, 600); }
+
+    public void sendExt(final String cmd, final int timeoutMs) {
+        extEx.execute(() -> {
+            try {
+                if (extSocket == null || extSocket.isClosed()) {
+                    extSocket = new DatagramSocket();
+                    extSocket.setReuseAddress(true);
+                }
+                byte[] data = cmd.getBytes("US-ASCII");
+                extSocket.send(new DatagramPacket(data, data.length, addr(), CMD_PORT));
+                cmdSent.incrementAndGet();
+                Logger.i("ext", cmd);
+                byte[] buf = new byte[64];
+                DatagramPacket pk = new DatagramPacket(buf, buf.length);
+                extSocket.setSoTimeout(timeoutMs);
+                try {
+                    extSocket.receive(pk);
+                    String r = new String(pk.getData(), 0, pk.getLength()).trim();
+                    Logger.i("ext", cmd + " => " + r);
+                } catch (Exception timeout) {
+                    Logger.i("ext", cmd + " => <无回复>");
+                }
+            } catch (Exception e) {
+                Logger.i("ext", cmd + " !! " + e);
+            }
+        });
     }
 
     // ---------------------------------------------------------------- 连接
@@ -189,9 +216,9 @@ public class TelloClient {
         stopQueryPoller();
         connected = false;
         if (stateThread != null) stateThread.interrupt();
-        DatagramSocket[] socks = {cmdSocket, rcSocket, stateSocket};
+        DatagramSocket[] socks = {cmdSocket, rcSocket, stateSocket, extSocket};
         for (DatagramSocket s : socks) { try { if (s != null) s.close(); } catch (Exception ignored) {} }
-        cmdSocket = rcSocket = stateSocket = null;
+        cmdSocket = rcSocket = stateSocket = extSocket = null;
     }
 
     // ---------------------------------------------------------------- 状态流
