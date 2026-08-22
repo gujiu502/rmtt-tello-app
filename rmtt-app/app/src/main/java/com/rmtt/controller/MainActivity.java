@@ -402,6 +402,15 @@ public class MainActivity extends Activity {
         void setLive(Runnable r) { live = r; }
         MixPickView(android.content.Context c) { super(c); }
         void setPick(Pick p) { cb = p; }
+        char currentChar() {
+            return py < 0.5f && px < 0.5f ? '0' : py >= 0.5f && px < 0.5f ? 'r' : py < 0.5f && px >= 0.5f ? 'b' : 'p';
+        }
+        void setAmounts(int red, int blue) {
+            py = Math.max(0f, Math.min(1f, red / 255f));
+            px = Math.max(0f, Math.min(1f, blue / 255f));
+            invalidate();
+            if (cb != null) cb.done(currentChar());
+        }
         @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
             if (w <= 0 || h <= 0) return;
             buf = android.graphics.Bitmap.createBitmap(48, 48, android.graphics.Bitmap.Config.RGB_565);
@@ -426,7 +435,7 @@ public class MainActivity extends Activity {
             invalidate();
             if (live != null) live.run();
             if (e.getActionMasked() == android.view.MotionEvent.ACTION_UP && cb != null)
-                cb.done(py < 0.5f && px < 0.5f ? '0' : py >= 0.5f && px < 0.5f ? 'r' : py < 0.5f && px >= 0.5f ? 'b' : 'p');
+                cb.done(currentChar());
             return true;
         }
     }
@@ -1364,21 +1373,69 @@ public class MainActivity extends Activity {
         canvas.addView(mixLab);
         kids.add(new Object[]{mixLab, dp(150), dp(18), (HudPos) (v, W, H) -> v.layout(dp(168), dp(196), dp(318), dp(214))});
         MixPickView mpv = new MixPickView(this);
-        mpv.setLive(() -> mixLab.setText("画笔：" + (mpv.px < 0.5f && mpv.py < 0.5f ? "橡皮(熄灭)" : mpv.px >= 0.5f && mpv.py < 0.5f ? "纯蓝" : mpv.px < 0.5f && mpv.py >= 0.5f ? "纯红" : "紫(红+蓝)")));
+        /* R/B 数值：跟随方格实时刷新，也可直接输入定位 */
+        TextView rl = new TextView(MainActivity.this);
+        rl.setText("红");
+        rl.setTextColor(0xFFFF8080); rl.setTextSize(11f);
+        canvas.addView(rl);
+        kids.add(new Object[]{rl, dp(16), dp(20), (HudPos) (v, W, H) -> v.layout(dp(168), dp(318), dp(184), dp(338))});
+        final EditText etR = new EditText(MainActivity.this);
+        etR.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        etR.setHint("0-255");
+        etR.setTextColor(Color.WHITE); etR.setTextSize(11f);
+        etR.setPadding(dp(6), 0, dp(6), 0);
+        etR.setIncludeFontPadding(false);
+        canvas.addView(etR);
+        kids.add(new Object[]{etR, dp(50), dp(26), (HudPos) (v, W, H) -> v.layout(dp(184), dp(315), dp(234), dp(341))});
+        TextView bl = new TextView(MainActivity.this);
+        bl.setText("蓝");
+        bl.setTextColor(0xFF80A0FF); bl.setTextSize(11f);
+        canvas.addView(bl);
+        kids.add(new Object[]{bl, dp(16), dp(20), (HudPos) (v, W, H) -> v.layout(dp(242), dp(318), dp(258), dp(338))});
+        final EditText etB = new EditText(MainActivity.this);
+        etB.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        etB.setHint("0-255");
+        etB.setTextColor(Color.WHITE); etB.setTextSize(11f);
+        etB.setPadding(dp(6), 0, dp(6), 0);
+        etB.setIncludeFontPadding(false);
+        canvas.addView(etB);
+        kids.add(new Object[]{etB, dp(50), dp(26), (HudPos) (v, W, H) -> v.layout(dp(258), dp(315), dp(308), dp(341))});
+
+        android.view.View.OnFocusChangeListener applyVals = (vv, hasF) -> {
+            if (hasF) return;
+            try {
+                int rv = etR.getText().toString().isEmpty() ? -1 : Integer.parseInt(etR.getText().toString());
+                int bv = etB.getText().toString().isEmpty() ? -1 : Integer.parseInt(etB.getText().toString());
+                if (rv >= 0 || bv >= 0)
+                    mpv.setAmounts(Math.max(0, Math.min(255, rv < 0 ? 0 : rv)), Math.max(0, Math.min(255, bv < 0 ? 0 : bv)));
+            } catch (Exception ignored) {}
+        };
+        etR.setOnFocusChangeListener(applyVals);
+        etB.setOnFocusChangeListener(applyVals);
+        etR.setOnEditorActionListener((vv, act, ev) -> { etR.clearFocus(); return true; });
+        etB.setOnEditorActionListener((vv, act, ev) -> { etB.clearFocus(); return true; });
+
+        mpv.setLive(() -> {
+            mixLab.setText("画笔：" + (mpv.px < 0.5f && mpv.py < 0.5f ? "橡皮(熄灭)" : mpv.px >= 0.5f && mpv.py < 0.5f ? "纯蓝" : mpv.px < 0.5f && mpv.py >= 0.5f ? "纯红" : "紫(红+蓝)"));
+            int rr = Math.round(mpv.py * 255f), bb = Math.round(mpv.px * 255f);
+            if (!etR.hasFocus()) etR.setText(String.valueOf(rr));
+            if (!etB.hasFocus()) etB.setText(String.valueOf(bb));
+        });
         mpv.setPick(c -> {
         painter.setDrawColor(c);
             if (c != '0') mxSel[0] = c;
             mixLab.setText("画笔：" + (c == 'r' ? "纯红" : c == 'b' ? "纯蓝" : c == 'p' ? "紫(红+蓝)" : "橡皮(熄灭)"));
         });
         canvas.addView(mpv);
-        kids.add(new Object[]{mpv, dp(150), dp(112), (HudPos) (v, W, H) -> v.layout(dp(168), dp(218), dp(318), dp(330))});
+        kids.add(new Object[]{mpv, dp(150), dp(94), (HudPos) (v, W, H) -> v.layout(dp(168), dp(218), dp(318), dp(312))});
 
         /* 点阵整体亮度（官方 sl 指令）＝不同深浅 */
+
         String[] brName = {"暗", "中", "亮"};
         int[] brVal = {64, 160, 255};
         for (int i = 0; i < 3; i++) {
             final int bv = brVal[i];
-            p.btn(brName[i], dp(168) + i * dp(56), dp(336), dp(50), dp(28), () -> {
+            p.btn(brName[i], dp(168) + i * dp(56), dp(346), dp(50), dp(28), () -> {
                 if (!tello.connected) { toast("未连接"); return; }
                 tello.sendExt("EXT mled sl " + bv, 900);
                 toast("点阵亮度 " + bv + "/255");
