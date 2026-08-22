@@ -391,6 +391,41 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 点阵混色方格：x=蓝量 y=红量，松手映射到官方四态 r/b/p/0 */
+    private class MixPickView extends android.view.View {
+        interface Pick { void done(char c); }
+        private android.graphics.Bitmap buf;
+        private final android.graphics.Paint pt = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private float px = 0.12f, py = 0.88f;
+        private Pick cb;
+        MixPickView(android.content.Context c) { super(c); }
+        void setPick(Pick p) { cb = p; }
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            if (w <= 0 || h <= 0) return;
+            buf = android.graphics.Bitmap.createBitmap(48, 48, android.graphics.Bitmap.Config.RGB_565);
+            for (int cy = 0; cy < 48; cy++)
+                for (int cx2 = 0; cx2 < 48; cx2++) {
+                    float red = cy / 47f, blue = cx2 / 47f;
+                    buf.setPixel(cx2, 47 - cy, android.graphics.Color.rgb(Math.round(236 * red), 0, Math.round(255 * blue)));
+                }
+        }
+        @Override protected void onDraw(android.graphics.Canvas c) {
+            pt.setStyle(android.graphics.Paint.Style.FILL); pt.setShader(null);
+            if (buf != null) c.drawBitmap(buf, null, new android.graphics.RectF(0, 0, getWidth(), getHeight()), pt);
+            pt.setStyle(android.graphics.Paint.Style.STROKE); pt.setStrokeWidth(dp(2)); pt.setColor(0xFFFFFFFF);
+            c.drawCircle(px * getWidth(), (1 - py) * getHeight(), dp(7), pt);
+        }
+        @Override public boolean onTouchEvent(android.view.MotionEvent e) {
+            float x = e.getX(), y = e.getY();
+            px = Math.max(0f, Math.min(1f, x / Math.max(1, getWidth())));
+            py = Math.max(0f, Math.min(1f, 1f - y / Math.max(1, getHeight())));
+            invalidate();
+            if (e.getActionMasked() == android.view.MotionEvent.ACTION_UP && cb != null)
+                cb.done(py < 0.5f && px < 0.5f ? '0' : py >= 0.5f && px < 0.5f ? 'r' : py < 0.5f && px >= 0.5f ? 'b' : 'p');
+            return true;
+        }
+    }
+
     /** 调色盘色块：填充色+选中白框 */
     private class SwatchView extends View {
         final int color;
@@ -542,10 +577,8 @@ public class MainActivity extends Activity {
 
         takeoffBtn = hudButton("一键起飞", 0xFF157A55, this::toggleTakeoff);
         root.addView(takeoffBtn);
-        addHud(takeoffBtn, dp(136), dp(42), (v, W, H) -> {
-            int cx = W / 2 - dp(68);
-            v.layout(cx, H - dp(182), cx + dp(136), H - dp(140));
-        });
+        addHud(takeoffBtn, dp(112), dp(34), (v, W, H) ->
+                v.layout(W / 2 - dp(56), H - dp(82), W / 2 + dp(56), H - dp(48)));
 
 
         TextView emergencyBtn = hudButton("紧急停止", 0xFFC62828, () -> {
@@ -555,10 +588,8 @@ public class MainActivity extends Activity {
             tello.commandAsync("emergency");
         });
         root.addView(emergencyBtn);
-        addHud(emergencyBtn, dp(136), dp(44), (v, W, H) -> {
-            int cx = W / 2 - dp(68);
-            v.layout(cx, H - dp(112), cx + dp(136), H - dp(68));
-        });
+        addHud(emergencyBtn, dp(112), dp(34), (v, W, H) ->
+                v.layout(W / 2 - dp(56), H - dp(44), W / 2 + dp(56), H - dp(10)));
 
 
         // ===== 悬浮信息层 =====
@@ -1272,34 +1303,24 @@ public class MainActivity extends Activity {
             kids.add(new Object[]{b, dp(78), dp(30), (HudPos) (v, W, H) -> v.layout(xx, dp(26), xx + dp(78), dp(56))});
         }
 
-        /* 取色器：任意RGB，松手即亮；右侧实时预览 */
-        ColorPickerView cpv = new ColorPickerView(this);
-        canvas.addView(cpv);
-        kids.add(new Object[]{cpv, dp(196), dp(116), (HudPos) (v, W, H) -> v.layout(dp(10), dp(58), dp(206), dp(174))});
-        final View prevBox = new View(MainActivity.this);
-        prevBox.setBackground(new android.graphics.drawable.GradientDrawable());
-        canvas.addView(prevBox);
-        kids.add(new Object[]{prevBox, dp(34), dp(34), (HudPos) (v, W, H) -> v.layout(dp(214), dp(62), dp(248), dp(96))});
-        final TextView hexTv = new TextView(MainActivity.this);
-        hexTv.setText("#FF1E1E");
-        hexTv.setTextColor(0xFFFFFFFF); hexTv.setTextSize(13f); hexTv.setTypeface(Typeface.MONOSPACE);
-        canvas.addView(hexTv);
-        kids.add(new Object[]{hexTv, dp(90), dp(20), (HudPos) (v, W, H) -> v.layout(dp(214), dp(102), dp(304), dp(122))});
-        cpv.setPick(c -> {
-            ledCur[0] = (c >> 16) & 255; ledCur[1] = (c >> 8) & 255; ledCur[2] = c & 255;
-            hexTv.setText(String.format("#%02X%02X%02X", ledCur[0], ledCur[1], ledCur[2]));
-            android.graphics.drawable.GradientDrawable g2 = new android.graphics.drawable.GradientDrawable();
-            g2.setColor(0xFF000000 | c); g2.setCornerRadius(dp(6)); g2.setStroke(dp(2), 0xFFFFD54A);
-            prevBox.setBackground(g2);
-            if (!tello.connected) { toast("颜色已选 " + hexTv.getText() + "，连接后生效"); return; }
-            tello.sendExt(ledCmd(mode[0], ledCur[0], ledCur[1], ledCur[2]), 1200);
-        });
-        /* 初始预览填当前色 */
-        {
-            android.graphics.drawable.GradientDrawable g3 = new android.graphics.drawable.GradientDrawable();
-            g3.setColor(0xFF000000 | Color.rgb(ledCur[0], ledCur[1], ledCur[2])); g3.setCornerRadius(dp(6)); g3.setStroke(dp(2), 0xFFFFD54A);
-            prevBox.setBackground(g3);
+        final List<SwatchView> ledSw = new ArrayList<>();
+        for (int i = 0; i < PALETTE.length; i++) {
+            final int idx = i;
+            final int xx = dp(10) + (i % 6) * dp(55);
+            final int yy = dp(62) + (i / 6) * dp(38);
+            SwatchView sv = new SwatchView(this, Color.rgb(PALETTE[i][0], PALETTE[i][1], PALETTE[i][2]));
+            sv.setOnClickListener(v -> {
+                for (SwatchView s : ledSw) s.setSel(false);
+                sv.setSel(true);
+                ledCur[0] = PALETTE[idx][0]; ledCur[1] = PALETTE[idx][1]; ledCur[2] = PALETTE[idx][2];
+                if (!tello.connected) { toast("已选色，连接后按当前模式自动点亮"); return; }
+                tello.sendExt(ledCmd(mode[0], ledCur[0], ledCur[1], ledCur[2]), 1200);
+            });
+            ledSw.add(sv);
+            canvas.addView(sv);
+            kids.add(new Object[]{sv, dp(48), dp(32), (HudPos) (v, W, H) -> v.layout(xx, yy, xx + dp(48), yy + dp(32))});
         }
+
         p.btn("灯光自检", dp(10), dp(142), dp(150), dp(34), () -> {
             if (!tello.connected) { toast("未连接"); return; }
             toast("官方语法测试中，约12秒");
@@ -1331,43 +1352,33 @@ public class MainActivity extends Activity {
         canvas.addView(painter);
         kids.add(new Object[]{painter, dp(150), dp(150), (HudPos) (v, W, H) -> v.layout(dp(10), dp(216), dp(160), dp(366))});
 
-        /* 官方点阵像素为红蓝双色灯珠：红(r)/蓝(b)/紫(p)，'0'=灭。亮度sl可调深浅 */
-        final char[] mxCh = {'r', 'b', 'p', '0'};
-        final String[] mxName = {"红", "蓝", "紫", "擦"};
-        final int[] mxRgb = {0xFFFF3030, 0xFF3060FF, 0xFFB040FF, 0xFF55606B};
+        /* r×b 混色方格：横向加蓝、纵向加红，四角对应 灭/蓝/红/紫 */
         final char[] mxSel = {'r'};
-        final List<SwatchView> mxSw = new ArrayList<>();
-        for (int i = 0; i < 4; i++) {
-            final int idx = i;
-            final int xx = dp(168) + (i % 3) * dp(53);
-            final int yy = dp(216) + (i / 3) * dp(36);
-            SwatchView sv = new SwatchView(this, mxRgb[i]);
-            if (i == 0) sv.setSel(true);
-            sv.setOnClickListener(v -> {
-                for (SwatchView s : mxSw) s.setSel(false);
-                sv.setSel(true);
-                painter.setDrawColor(mxCh[idx]);
-                if (idx == 3) { toast("橡皮：点已亮的格子即可擦除"); return; }
-                mxSel[0] = mxCh[idx];
-                toast("画笔：" + mxName[idx]);
-            });
-            mxSw.add(sv);
-            canvas.addView(sv);
-            kids.add(new Object[]{sv, dp(46), dp(30), (HudPos) (v, W, H) -> v.layout(xx, yy, xx + dp(46), yy + dp(30))});
-        }
+        final TextView mixLab = new TextView(MainActivity.this);
+        mixLab.setText("画笔：纯红");
+        mixLab.setTextColor(0xFFFFFFFF); mixLab.setTextSize(12f);
+        canvas.addView(mixLab);
+        kids.add(new Object[]{mixLab, dp(150), dp(18), (HudPos) (v, W, H) -> v.layout(dp(168), dp(196), dp(318), dp(214))});
+        MixPickView mpv = new MixPickView(this);
+        mpv.setPick(c -> {
+        painter.setDrawColor(c);
+            if (c != '0') mxSel[0] = c;
+            mixLab.setText("画笔：" + (c == 'r' ? "纯红" : c == 'b' ? "纯蓝" : c == 'p' ? "紫(红+蓝)" : "橡皮(熄灭)"));
+        });
+        canvas.addView(mpv);
+        kids.add(new Object[]{mpv, dp(150), dp(112), (HudPos) (v, W, H) -> v.layout(dp(168), dp(218), dp(318), dp(330))});
 
         /* 点阵整体亮度（官方 sl 指令）＝不同深浅 */
         String[] brName = {"暗", "中", "亮"};
         int[] brVal = {64, 160, 255};
         for (int i = 0; i < 3; i++) {
             final int bv = brVal[i];
-            p.btn(brName[i], dp(168) + i * dp(56), dp(292), dp(50), dp(26), () -> {
+            p.btn(brName[i], dp(168) + i * dp(56), dp(336), dp(50), dp(28), () -> {
                 if (!tello.connected) { toast("未连接"); return; }
                 tello.sendExt("EXT mled sl " + bv, 900);
                 toast("点阵亮度 " + bv + "/255");
             });
         }
-
         final TextView[] emptyHint = {null};   // 我的图案空提示，保存首个图案时移除
 
         p.btn("清屏", dp(10), dp(374), dp(70), dp(34), () -> {
