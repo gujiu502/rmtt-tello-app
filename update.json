@@ -1,6 +1,6 @@
 {
-  "versionCode": 19,
-  "versionName": "1.18",
+  "versionCode": 20,
+  "versionName": "1.19",
   "apk": "RMTT-debug.apk",
-  "notes": "v1.18 — 多色点阵画板\n- 点阵每格独立记色：先选绿色画几个点，再选红色继续画，绿点保留、红点叠加，一块板上多种颜色\n- 点击已亮的格子可熄灭它\n- 发送绘制按颜色分组自动设色\n- 图案保存时连每格颜色一起记住，缩略图按真实多色显示"
+  "notes": "v1.19 — 诊断升级\n- 发现干扰线索：NO5上所有灯效回复都是 unknown command: keepalive（有外部设备在向无人机发keepalive心跳）\n- 灯光自检升级为鉴别式诊断：静听3秒抓后台流量+序列号+非法指令对照+大小写变体+keepalive复现测试"
 }

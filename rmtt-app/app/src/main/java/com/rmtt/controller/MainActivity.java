@@ -1247,24 +1247,22 @@ public class MainActivity extends Activity {
         }
         p.btn("灯光自检", dp(10), dp(142), dp(150), dp(32), () -> {
             if (!tello.connected) { toast("未连接"); return; }
-            toast("指令扫描中，约10秒，盯着灯看");
-            Logger.i("ext", "==== 指令扫描开始 ====");
-            String[][] seq = {
-                {"EXT led 1 255 0 0", "led模式1红"},
-                {"EXT led 2 255 0 0", "led模式2"},
-                {"EXT led 3 255 0 0", "led模式3"},
-                {"EXT led 0 0 0 0", "led模式0"},
-                {"EXT mled p 1", "预设1"},
-                {"EXT mled p 3", "预设3"},
-                {"EXT mled p 7", "预设7"},
-                {"EXT mled gc 255 0 0", "颜色gc"},
-                {"EXT mled c", "清屏"},
-                {"EXT mled g0 0 on", "单点分离式"},
-                {"EXT mled g00on", "单点连写式"},
-                {"EXT mled sl A", "静态A"},
-                {"EXT mled s AB", "滚动AB"}
-            };
-            for (String[] s : seq) tello.sendExt(s[0], 700);
+            toast("诊断扫描中，约15秒，盯着灯看");
+            Logger.i("ext", "==== 诊断扫描开始 ====");
+            // 第一步：纯静听，看有没有人主动往这个端口灌消息
+            tello.listenExtOnly(3000);
+            // 第二步：序列号确认型号
+            tello.commandAsync("sn?", 3000, r -> Logger.i("probe", "sn? => " + r));
+            // 第三步：对照指令
+            tello.sendExt("EXT zzz 999", 700);          // 故意非法：看错误格式
+            tello.sendExt("ext led 1 255 0 0", 700);    // 小写变体
+            tello.sendExt("LED 1 255 0 0", 700);        // 无EXT前缀大写
+            tello.sendExt("keepalive", 700);             // 我们自己发一次keepalive看回复
+            tello.sendExt("EXT led 1 255 0 0", 900);     // 标准写法对照
+            tello.sendExt("EXT mled c", 700);
+            runOnUiThread(() -> new AlertDialog.Builder(MainActivity.this).setTitle("诊断扫描")
+                    .setMessage("正在执行：静听3秒→序列号→非法指令对照→大小写变体→keepalive测试。\n\n请盯着顶部灯和点阵屏，任何反应都告诉我。")
+                    .setPositiveButton("知道了", null).show());
             runOnUiThread(() -> new AlertDialog.Builder(MainActivity.this).setTitle("指令扫描")
                     .setMessage("正在逐条尝试13种指令变体（约10秒）\n\n请紧盯顶部灯和点阵屏，任何闪烁都告诉我。\n每条的真实回复已记录，飞完上传日志即可定位。")
                     .setPositiveButton("知道了", null).show());

@@ -150,6 +150,37 @@ public class TelloClient {
 
     public void sendExt(String cmd) { sendExt(cmd, 600); }
 
+    /** 纯监听：不发任何指令，收一段时间内到达ext端口的所有数据包 */
+    public void listenExtOnly(final int ms) {
+        extEx.execute(() -> {
+            try {
+                if (extSocket == null || extSocket.isClosed()) {
+                    extSocket = new DatagramSocket();
+                    extSocket.setReuseAddress(true);
+                }
+                Logger.i("ext", "<静听" + ms + "ms开始>");
+                long end = System.currentTimeMillis() + ms;
+                int got = 0;
+                extSocket.setSoTimeout(400);
+                while (System.currentTimeMillis() < end) {
+                    byte[] buf = new byte[128];
+                    DatagramPacket pk = new DatagramPacket(buf, buf.length);
+                    try {
+                        extSocket.receive(pk);
+                        String r = new String(pk.getData(), 0, pk.getLength()).trim();
+                        Logger.i("ext", "<被动收到> \"" + r + "\" 来自 " + pk.getAddress().getHostAddress() + ":" + pk.getPort());
+                        got++;
+                    } catch (Exception te) {
+                        // 超时继续等
+                    }
+                }
+                Logger.i("ext", "<静听结束> 共收到 " + got + " 条");
+            } catch (Exception e) {
+                Logger.i("ext", "listen !! " + e);
+            }
+        });
+    }
+
     public void sendExt(final String cmd, final int timeoutMs) {
         extEx.execute(() -> {
             try {
