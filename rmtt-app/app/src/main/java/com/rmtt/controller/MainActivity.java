@@ -1138,14 +1138,27 @@ public class MainActivity extends Activity {
         }
         p.btn("灯光自检", dp(10), dp(142), dp(150), dp(32), () -> {
             if (!tello.connected) { toast("未连接"); return; }
-            toast("自检中：观察顶部灯和点阵屏");
-            Logger.i("ext", "==== 灯光自检开始 ====");
-            tello.sendExt("EXT led 1 255 0 0", 1500);
-            tello.sendExt("EXT mled gc 0 205 255", 1000);
-            tello.sendExt("EXT mled c", 800);
-            tello.sendExt("EXT mled g0 0 on", 1000);
-            tello.sendExt("EXT mled g7 7 on", 800);
-            tello.sendExt("EXT mled p 3", 1000);
+            toast("指令扫描中，约10秒，盯着灯看");
+            Logger.i("ext", "==== 指令扫描开始 ====");
+            String[][] seq = {
+                {"EXT led 1 255 0 0", "led模式1红"},
+                {"EXT led 2 255 0 0", "led模式2"},
+                {"EXT led 3 255 0 0", "led模式3"},
+                {"EXT led 0 0 0 0", "led模式0"},
+                {"EXT mled p 1", "预设1"},
+                {"EXT mled p 3", "预设3"},
+                {"EXT mled p 7", "预设7"},
+                {"EXT mled gc 255 0 0", "颜色gc"},
+                {"EXT mled c", "清屏"},
+                {"EXT mled g0 0 on", "单点分离式"},
+                {"EXT mled g00on", "单点连写式"},
+                {"EXT mled sl A", "静态A"},
+                {"EXT mled s AB", "滚动AB"}
+            };
+            for (String[] s : seq) tello.sendExt(s[0], 700);
+            runOnUiThread(() -> new AlertDialog.Builder(MainActivity.this).setTitle("指令扫描")
+                    .setMessage("正在逐条尝试13种指令变体（约10秒）\n\n请紧盯顶部灯和点阵屏，任何闪烁都告诉我。\n每条的真实回复已记录，飞完上传日志即可定位。")
+                    .setPositiveButton("知道了", null).show());
         });
 
         // ================= 分界线 =================
