@@ -139,6 +139,17 @@ public class TelloClient {
 
     public void commandAsync(String cmd) { commandAsync(cmd, 4000, null); }
 
+    /** EXT灯效类指令即发即忘：不等回复、不占指令队列（RMTT这类指令常不回ok） */
+    public void sendExt(String cmd) {
+        try {
+            byte[] data = cmd.getBytes("US-ASCII");
+            ensureCmdSocket().send(new DatagramPacket(data, data.length, addr(), CMD_PORT));
+            cmdSent.incrementAndGet();
+        } catch (Exception e) {
+            android.util.Log.w("TelloClient", "sendExt fail: " + cmd);
+        }
+    }
+
     // ---------------------------------------------------------------- 连接
 
     public void connect() { connect(null); }
