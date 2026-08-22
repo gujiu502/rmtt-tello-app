@@ -834,59 +834,30 @@ public class MainActivity extends Activity {
         if (tello.lastBattery >= 0 && tello.lastBattery < 10) {
             toast("电量过低（" + tello.lastBattery + "%），禁止起飞"); return;
         }
-        if (tello.landing || tello.flying) {   // 空中或降落中：只允许降落，绝不空中起飞
-            Logger.i("fly", "takeoff...");
-            tello.flying = true;   // 乐观置位：按下立即变“一键降落”
-            runOnUiThread(() -> { if (takeoffBtn != null) takeoffBtn.setText("一键降落"); });
-            tello.commandAsync("takeoff", 6000, resp -> {
-                Logger.i("fly", "takeoff => " + resp);
-                if (!resp.toLowerCase().startsWith("ok")) {
-                    tello.flying = false;
-                    tello.landing = false;
-                    runOnUiThread(() -> {
-                        if (takeoffBtn != null) takeoffBtn.setText("一键起飞");
-                        toast("起飞失败：" + resp);
-                    });
-                }
-            });
-        } else doLand("land");
+        if (tello.flying || tello.landing) {   // 空中/降落中：永远只发降落
+            doLand("land");
+            return;
+        }
+        Logger.i("fly", "takeoff...");
+        tello.flying = true;   // 点了立刻切，不等回复
+        if (takeoffBtn != null) takeoffBtn.setText("一键降落");
+        tello.commandAsync("takeoff", 6000, resp -> Logger.i("fly", "takeoff => " + resp));
     }
 
     private void doLand(String cmd) {
-        if (tello.landing) { toast("正在降落…"); return; }
         Logger.i("fly", cmd);
         queueUploadCurrent();
-        tello.landing = true;
         tello.zeroRc();
-        runOnUiThread(() -> { if (takeoffBtn != null) takeoffBtn.setText("降落中…"); });
-        attemptLand(cmd, 1);
+        tello.landing = true;   // 8秒内锁上推油门，摇杆打不断降落
+        if (takeoffBtn != null) takeoffBtn.setText("一键起飞");   // 点了立刻切回，不等回复
+        tello.commandAsync(cmd, 8000, resp -> Logger.i("fly", cmd + " => " + resp));
         new android.os.Handler(android.os.Looper.getMainLooper())
-                .postDelayed(() -> tello.landing = false, 15000);   // 兜底解锁
+                .postDelayed(() -> tello.landing = false, 8000);
     }
-
-    private void attemptLand(final String cmd, final int tries) {
-        tello.commandAsync(cmd, 8000, resp -> {
-            Logger.i("fly", cmd + "(#" + tries + ") => " + resp);
-            boolean ok = resp.toLowerCase().startsWith("ok");
-            if (ok) return;   // 保持降落态直到遥测判定落地
-            if (tries < 3) {
-                new android.os.Handler(android.os.Looper.getMainLooper())
-                        .postDelayed(() -> { if (tello.landing) attemptLand(cmd, tries + 1); }, 800);
-            } else {
-                tello.landing = false;   // 彻底失败：恢复空中按钮，可再按一次
-                runOnUiThread(() -> {
-                    if (takeoffBtn != null) takeoffBtn.setText(tello.flying ? "一键降落" : "一键起飞");
-                    toast("降落指令失败，请再按一次");
-                });
-            }
-        });
-    }
-
     // ---------------------------------------------------------- 图传
 
     /** 单飞重启：重复请求排队而不是叠加，避免快速切镜头时互相踩踏 */
     private void restartStream() {
-        if (restarting) { pendingRestart = true; return; }
         restarting = true;
         Logger.i("video", "restart stream");
         tello.commandAsync("streamoff");
