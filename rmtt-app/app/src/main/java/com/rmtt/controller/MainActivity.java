@@ -318,10 +318,11 @@ public class MainActivity extends Activity {
 
     /** 8×8图案缩略图：直观预览保存的点阵，点按直接点亮 */
     private class PatternThumbView extends View {
-        private final String pat;
-        PatternThumbView(android.content.Context c, String pattern) {
+        private final int[] pr, pb;
+        PatternThumbView(android.content.Context c, int[] rv, int[] bv) {
             super(c);
-            this.pat = pattern;
+            this.pr = rv;
+            this.pb = bv;
         }
         @Override protected void onDraw(android.graphics.Canvas cv) {
             android.graphics.Paint pt = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
@@ -331,10 +332,10 @@ public class MainActivity extends Activity {
             pt.setColor(0xFF3A4A5A);
             cv.drawRect(0, 0, getWidth() - 1, getHeight() - 1, pt);
             float cw = getWidth() / 8f, ch = getHeight() / 8f;
-            for (int i = 0; i < 64 && i < pat.length(); i++)
-                if (pat.charAt(i) != '0') {
-                    pt.setColor(MatrixPainterView.colorOf(pat.charAt(i)));
-                    cv.drawRect((i % 8) * cw + 1, (i / 8) * ch + 1, ((i % 8) + 1) * cw - 1, ((i / 8) + 1) * ch - 1, pt);
+            for (int i2 = 0; i2 < 64 && i2 < pr.length && i2 < pb.length; i2++)
+                if (pr[i2] > 0 || pb[i2] > 0) {
+                    pt.setColor(android.graphics.Color.rgb(pr[i2], 0, pb[i2]));
+                    cv.drawRect((i2 % 8) * cw + 1, (i2 / 8) * ch + 1, ((i2 % 8) + 1) * cw - 1, ((i2 / 8) + 1) * ch - 1, pt);
                 }
         }
     }
@@ -393,7 +394,7 @@ public class MainActivity extends Activity {
 
     /** 点阵混色方格：x=蓝量 y=红量，松手映射到官方四态 r/b/p/0 */
     private class MixPickView extends android.view.View {
-        interface Pick { void done(char c); }
+        interface Pick { void done(int r, int b); }
         private android.graphics.Bitmap buf;
         private final android.graphics.Paint pt = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
         private float px = 0.12f, py = 0.88f;
@@ -409,7 +410,7 @@ public class MainActivity extends Activity {
             py = Math.max(0f, Math.min(1f, red / 255f));
             px = Math.max(0f, Math.min(1f, blue / 255f));
             invalidate();
-            if (cb != null) cb.done(currentChar());
+                cb.done(Math.round(py * 255f), Math.round(px * 255f));
         }
         @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
             if (w <= 0 || h <= 0) return;
@@ -435,7 +436,7 @@ public class MainActivity extends Activity {
             invalidate();
             if (live != null) live.run();
             if (e.getActionMasked() == android.view.MotionEvent.ACTION_UP && cb != null)
-                cb.done(currentChar());
+                cb.done(Math.round(py * 255f), Math.round(px * 255f));
             return true;
         }
     }
@@ -1245,21 +1246,34 @@ public class MainActivity extends Activity {
         return sb.toString();
     }
 
-    /** 官方语法：EXT mled g <64字符 r/b/p/0> */
-    private void sendPattern(final String pattern) {
+    /** 官方四态映射：暗→灭，双高→紫，否则红/蓝占优 */
+    private static char brushChar(int r, int b) {
+        if (Math.max(r, b) < 40) return '0';
+        if (Math.min(r, b) >= 96) return 'p';
+        return r >= b ? 'r' : 'b';
+    }
+
+    /** 官方语法：EXT mled g <64字符>（由每格R/B数值就近映射） */
+    private void sendPattern(final int[] rv, final int[] bv) {
         if (!tello.connected) { toast("未连接无人机"); return; }
-        if (pattern == null || pattern.length() != 64) { toast("图案数据无效"); return; }
+        if (rv == null || rv.length < 64 || bv == null || bv.length < 64) { toast("图案数据无效"); return; }
         new Thread(() -> {
-            tello.sendExt("EXT mled g " + pattern, 900);
+            StringBuilder sb = new StringBuilder();
+            for (int k = 0; k < 64; k++) sb.append(brushChar(rv[k], bv[k]));
+            tello.sendExt("EXT mled g " + sb, 900);
         }, "mled-send").start();
     }
 
-    private String painterPattern(MatrixPainterView p) {
-        StringBuilder sb = new StringBuilder();
-        for (int y = 0; y < 8; y++)
-            for (int x = 0; x < 8; x++)
-                sb.append(p.cells[y][x]);
-        return sb.toString();
+    private int[] painterRV(MatrixPainterView p) {
+        int[] out = new int[64];
+        for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) out[y * 8 + x] = p.rVals[y][x];
+        return out;
+    }
+
+    private int[] painterBV(MatrixPainterView p) {
+        int[] out = new int[64];
+        for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) out[y * 8 + x] = p.bVals[y][x];
+        return out;
     }
 
     private void showLightPanel() {
@@ -1366,19 +1380,16 @@ public class MainActivity extends Activity {
         kids.add(new Object[]{painter, dp(150), dp(150), (HudPos) (v, W, H) -> v.layout(dp(10), dp(216), dp(160), dp(366))});
 
         /* r×b 混色方格：横向加蓝、纵向加红，四角对应 灭/蓝/红/紫 */
-        final char[] mxSel = {'r'};
-        final TextView mixLab = new TextView(MainActivity.this);
-        mixLab.setText("画笔：纯红");
-        mixLab.setTextColor(0xFFFFFFFF); mixLab.setTextSize(12f);
-        canvas.addView(mixLab);
-        kids.add(new Object[]{mixLab, dp(150), dp(18), (HudPos) (v, W, H) -> v.layout(dp(168), dp(196), dp(318), dp(214))});
         MixPickView mpv = new MixPickView(this);
+        canvas.addView(mpv);
+        kids.add(new Object[]{mpv, dp(150), dp(92), (HudPos) (v, W, H) -> v.layout(dp(168), dp(196), dp(318), dp(288))});
+
         /* R/B 数值：跟随方格实时刷新，也可直接输入定位 */
         TextView rl = new TextView(MainActivity.this);
         rl.setText("红");
         rl.setTextColor(0xFFFF8080); rl.setTextSize(11f);
         canvas.addView(rl);
-        kids.add(new Object[]{rl, dp(16), dp(20), (HudPos) (v, W, H) -> v.layout(dp(168), dp(318), dp(184), dp(338))});
+        kids.add(new Object[]{rl, dp(16), dp(20), (HudPos) (v, W, H) -> v.layout(dp(168), dp(298), dp(184), dp(318))});
         final EditText etR = new EditText(MainActivity.this);
         etR.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         etR.setHint("0-255");
@@ -1386,12 +1397,12 @@ public class MainActivity extends Activity {
         etR.setPadding(dp(6), 0, dp(6), 0);
         etR.setIncludeFontPadding(false);
         canvas.addView(etR);
-        kids.add(new Object[]{etR, dp(50), dp(26), (HudPos) (v, W, H) -> v.layout(dp(184), dp(315), dp(234), dp(341))});
+        kids.add(new Object[]{etR, dp(50), dp(26), (HudPos) (v, W, H) -> v.layout(dp(184), dp(294), dp(234), dp(320))});
         TextView bl = new TextView(MainActivity.this);
         bl.setText("蓝");
         bl.setTextColor(0xFF80A0FF); bl.setTextSize(11f);
         canvas.addView(bl);
-        kids.add(new Object[]{bl, dp(16), dp(20), (HudPos) (v, W, H) -> v.layout(dp(242), dp(318), dp(258), dp(338))});
+        kids.add(new Object[]{bl, dp(16), dp(20), (HudPos) (v, W, H) -> v.layout(dp(242), dp(298), dp(258), dp(318))});
         final EditText etB = new EditText(MainActivity.this);
         etB.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         etB.setHint("0-255");
@@ -1399,7 +1410,7 @@ public class MainActivity extends Activity {
         etB.setPadding(dp(6), 0, dp(6), 0);
         etB.setIncludeFontPadding(false);
         canvas.addView(etB);
-        kids.add(new Object[]{etB, dp(50), dp(26), (HudPos) (v, W, H) -> v.layout(dp(258), dp(315), dp(308), dp(341))});
+        kids.add(new Object[]{etB, dp(50), dp(26), (HudPos) (v, W, H) -> v.layout(dp(258), dp(294), dp(308), dp(320))});
 
         android.view.View.OnFocusChangeListener applyVals = (vv, hasF) -> {
             if (hasF) return;
@@ -1416,18 +1427,11 @@ public class MainActivity extends Activity {
         etB.setOnEditorActionListener((vv, act, ev) -> { etB.clearFocus(); return true; });
 
         mpv.setLive(() -> {
-            mixLab.setText("画笔：" + (mpv.px < 0.5f && mpv.py < 0.5f ? "橡皮(熄灭)" : mpv.px >= 0.5f && mpv.py < 0.5f ? "纯蓝" : mpv.px < 0.5f && mpv.py >= 0.5f ? "纯红" : "紫(红+蓝)"));
             int rr = Math.round(mpv.py * 255f), bb = Math.round(mpv.px * 255f);
             if (!etR.hasFocus()) etR.setText(String.valueOf(rr));
             if (!etB.hasFocus()) etB.setText(String.valueOf(bb));
         });
-        mpv.setPick(c -> {
-        painter.setDrawColor(c);
-            if (c != '0') mxSel[0] = c;
-            mixLab.setText("画笔：" + (c == 'r' ? "纯红" : c == 'b' ? "纯蓝" : c == 'p' ? "紫(红+蓝)" : "橡皮(熄灭)"));
-        });
-        canvas.addView(mpv);
-        kids.add(new Object[]{mpv, dp(150), dp(94), (HudPos) (v, W, H) -> v.layout(dp(168), dp(218), dp(318), dp(312))});
+        mpv.setPick((r2, b2) -> painter.setBrush(r2, b2));
 
         /* 点阵整体亮度（官方 sl 指令）＝不同深浅 */
 
@@ -1435,7 +1439,7 @@ public class MainActivity extends Activity {
         int[] brVal = {64, 160, 255};
         for (int i = 0; i < 3; i++) {
             final int bv = brVal[i];
-            p.btn(brName[i], dp(168) + i * dp(56), dp(346), dp(50), dp(28), () -> {
+            p.btn(brName[i], dp(168) + i * dp(56), dp(324), dp(50), dp(28), () -> {
                 if (!tello.connected) { toast("未连接"); return; }
                 tello.sendExt("EXT mled sl " + bv, 900);
                 toast("点阵亮度 " + bv + "/255");
@@ -1445,9 +1449,9 @@ public class MainActivity extends Activity {
 
         p.btn("清屏", dp(10), dp(374), dp(70), dp(34), () -> {
             painter.clear();
-            if (tello.connected) sendPattern(zeros64());
+            if (tello.connected) { int[] zz = new int[64]; sendPattern(zz, zz); }
         });
-        p.btn("发送绘制", dp(86), dp(374), dp(74), dp(34), () -> sendPattern(painterPattern(painter)));
+        p.btn("发送绘制", dp(86), dp(374), dp(74), dp(34), () -> sendPattern(painterRV(painter), painterBV(painter)));
         p.btn("保存图案", dp(10), dp(410), dp(150), dp(36), () -> {
             EditText nameIn = new EditText(MainActivity.this);
             nameIn.setSingleLine(true);
@@ -1463,11 +1467,15 @@ public class MainActivity extends Activity {
                             List<org.json.JSONObject> list = loadPatterns();
                             org.json.JSONObject o = new org.json.JSONObject();
                             o.put("n", n);
-                            String pat = painterPattern(painter);
-                            o.put("c", pat);
+                            int[] rv = painterRV(painter);
+                            int[] bv = painterBV(painter);
+                            org.json.JSONArray rj = new org.json.JSONArray();
+                            org.json.JSONArray bj = new org.json.JSONArray();
+                            for (int k = 0; k < 64; k++) { rj.put(rv[k]); bj.put(bv[k]); }
+                            o.put("rv", rj); o.put("bv", bj);
                             list.add(o);
                             savePatterns(list);
-                            Logger.i("app", "pattern saved: " + n + " len=" + pat.length());
+                            Logger.i("app", "pattern saved: " + n);
                             if (emptyHint[0] != null) {
                                 canvas.removeView(emptyHint[0]);
                                 for (int k2 = kids.size() - 1; k2 >= 0; k2--)
@@ -1476,11 +1484,12 @@ public class MainActivity extends Activity {
                             }
                             int idxN = list.size() - 1;
                             if (idxN >= 0 && idxN < 8) {
-                                final String px2 = pat;
+                                final int[] pr2 = rv.clone();
+                                final int[] pb2 = bv.clone();
                                 final int txx = dp(10) + (idxN % 4) * dp(82);
                                 final int tyy = dp(610) + (idxN / 4) * dp(96);
-                                PatternThumbView th = new PatternThumbView(MainActivity.this, px2);
-                                th.setOnClickListener(v2 -> sendPattern(px2));
+                                PatternThumbView th = new PatternThumbView(MainActivity.this, pr2, pb2);
+                                th.setOnClickListener(v2 -> sendPattern(pr2, pb2));
                                 th.setOnLongClickListener(v2 -> { toast("删除请长按重开面板后的缩略图"); return true; });
                                 canvas.addView(th);
                                 kids.add(new Object[]{th, dp(62), dp(62), (HudPos) (v2, W2, H2) -> v2.layout(txx, tyy, txx + dp(62), tyy + dp(62))});
@@ -1535,7 +1544,7 @@ public class MainActivity extends Activity {
             if (!ascii) { toast("点阵只支持英文/数字/符号（硬件限制，中文显示不了）"); return; }
             if (tt.length() > 70) tt = tt.substring(0, 70);
             if (!tello.connected) { toast("未连接"); return; }
-            tello.sendExt("EXT mled " + dirCode[0] + " " + mxSel[0] + " 1.5 " + tt, 1800);
+            tello.sendExt("EXT mled " + dirCode[0] + " " + brushChar(painter.getR(), painter.getB()) + " 1.5 " + tt, 1800);
         });
 
                 // ================= 分界线 =================
@@ -1554,17 +1563,26 @@ public class MainActivity extends Activity {
         }
         for (int i = 0; i < lib.size() && i < 8; i++) {
             final String nm = lib.get(i).optString("n", "图案" + (i + 1));
-            String pat = lib.get(i).optString("c", "");
-            if (pat.length() == 64 && pat.indexOf("1") >= 0 && pat.indexOf("r") < 0 && pat.indexOf("b") < 0 && pat.indexOf("p") < 0) {
-                StringBuilder nb = new StringBuilder();   // 旧0/1格式 → 紫
-                for (int k = 0; k < 64; k++) nb.append(pat.charAt(k) == '1' ? 'p' : '0');
-                pat = nb.toString();
+            final int[] pr; final int[] pb;
+            org.json.JSONArray rj = lib.get(i).optJSONArray("rv");
+            org.json.JSONArray bj = lib.get(i).optJSONArray("bv");
+            if (rj != null && bj != null) {
+                pr = new int[64]; pb = new int[64];
+                for (int k = 0; k < 64; k++) { pr[k] = rj.optInt(k, 0); pb[k] = bj.optInt(k, 0); }
+            } else {
+                String cs = lib.get(i).optString("c", "");
+                pr = new int[64]; pb = new int[64];
+                for (int k = 0; k < cs.length() && k < 64; k++) {
+                    char chch = cs.charAt(k);
+                    if (chch == 'r') { pr[k] = 255; }
+                    else if (chch == 'b') { pb[k] = 255; }
+                    else if (chch == 'p' || chch == '1') { pr[k] = 200; pb[k] = 160; }
+                }
             }
-            final String px = pat;
             final int xx = dp(10) + (i % 4) * dp(82);
             final int yy = dp(610) + (i / 4) * dp(96);
-            PatternThumbView thumb = new PatternThumbView(this, px);
-            thumb.setOnClickListener(v -> sendPattern(px));
+            PatternThumbView thumb = new PatternThumbView(this, pr, pb);
+            thumb.setOnClickListener(v -> sendPattern(pr, pb));
             TextView nm2 = new TextView(this);
             nm2.setText(nm); nm2.setTextColor(0xFFB8C4CE); nm2.setTextSize(10f);
             canvas.addView(nm2);
