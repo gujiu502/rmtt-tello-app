@@ -1,6 +1,18 @@
 <resources>
     <style name="AppTheme" parent="android:Theme.Material.NoActionBar.Fullscreen">
-        <item name="android:windowBackground">#141414</item>
-        <item name="android:colorAccent">#1B92C3</item>
+        <item name="android:windowBackground">#101820</item>
+        <item name="android:colorAccent">#5ADDCB</item>
+        <item name="android:colorBackground">#192733</item>
+        <item name="android:colorBackgroundFloating">#192733</item>
+        <item name="android:textColorPrimary">#DCE8EE</item>
+        <item name="android:textColorSecondary">#A9BAC2</item>
+        <item name="android:alertDialogTheme">@style/OperationsDialog</item>
+    </style>
+    <style name="OperationsDialog" parent="android:Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#5ADDCB</item>
+        <item name="android:colorBackground">#192733</item>
+        <item name="android:colorBackgroundFloating">#192733</item>
+        <item name="android:textColorPrimary">#DCE8EE</item>
+        <item name="android:textColorSecondary">#A9BAC2</item>
     </style>
 </resources>

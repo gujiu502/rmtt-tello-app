@@ -19,39 +19,39 @@ public class BatteryView extends View {
         super(ctx);
         outline.setColor(0xE6FFFFFF);
         outline.setStyle(Paint.Style.STROKE);
-        outline.setStrokeWidth(2.5f);
+        outline.setStrokeWidth(dp(1.4f));
         text.setColor(Color.WHITE);
-        text.setTextSize(30f);
+        text.setTextSize(dp(13));
         text.setFakeBoldText(true);
         text.setTextAlign(Paint.Align.LEFT);
     }
 
     public void setBattery(int p) {
-        if (p != pct) { pct = p; invalidate(); }
+        if (p != pct) { pct = p; setContentDescription("电量 "+(p<0?"未知":Math.min(100,p)+"%")+"，查看实时遥测"); invalidate(); }
     }
 
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        float h = getHeight();
-        float iconW = h * 1.9f;
-        float bodyL = 0, bodyT = h * 0.18f, bodyB = h * 0.82f, bodyR = iconW - h * 0.22f;
-
-        RectF body = new RectF(bodyL, bodyT, bodyR, bodyB);
-        canvas.drawRoundRect(body, h * 0.12f, h * 0.12f, outline);
-        // 正极凸头
-        RectF nub = new RectF(bodyR + 1, h * 0.36f, iconW, h * 0.64f);
-        canvas.drawRoundRect(nub, h * 0.06f, h * 0.06f, outline);
-
-        if (pct >= 0) {
-            float pad = h * 0.10f;
-            float w = (bodyR - bodyL - pad * 2) * Math.max(0, Math.min(100, pct)) / 100f;
-            fill.setColor(pct > 50 ? 0xFF3DDC84 : pct > 20 ? 0xFFFFB020 : 0xFFFF4560);
-            RectF fr = new RectF(bodyL + pad, bodyT + pad, bodyL + pad + w, bodyB - pad);
-            canvas.drawRoundRect(fr, h * 0.06f, h * 0.06f, fill);
-            canvas.drawText((pct > 100 ? 100 : pct) + "%", iconW + dp(5), h * 0.78f, text);
-        } else {
-            canvas.drawText("--%", iconW + dp(5), h * 0.78f, text);
+        float scale=getResources().getDisplayMetrics().density;
+        String value=pct<0 ? "--%" : Math.min(pct,100)+"%";
+        float contentW=getWidth(), contentH=getHeight();
+        float iconW=Math.min(dp(24),Math.max(0,contentW-dp(8)-text.measureText(value)));
+        float h=Math.min(dp(15),contentH*.5f);
+        float left=Math.max(dp(2),(contentW-iconW-dp(5)-text.measureText(value))/2);
+        float top=(contentH-h)/2;
+        float colorWidth=Math.max(0,iconW-dp(4));
+        outline.setColor(pct<0 ? 0xfff3ba73 : 0xff5addcb);
+        RectF body=new RectF(left,top,left+colorWidth,top+h);
+        canvas.drawRoundRect(body,dp(2),dp(2),outline);
+        canvas.drawLine(left+colorWidth+dp(2),top+dp(4),left+colorWidth+dp(2),top+h-dp(4),outline);
+        if(pct>=0){
+            float pad=dp(2);
+            float w=Math.max(0,colorWidth-pad*2)*Math.min(100,pct)/100;
+            fill.setColor(pct>50 ? 0xff5addcb : pct>20 ? 0xfff3ba73 : 0xffff8093);
+            canvas.drawRect(left+pad,top+pad,left+pad+w,top+h-pad,fill);
         }
+        text.setColor(pct<0 ? 0xfff3ba73 : 0xffdce8ee);
+        canvas.drawText(value,left+iconW+dp(4),(contentH-text.ascent()-text.descent())/2,text);
     }
 
     private float dp(float v) { return v * getResources().getDisplayMetrics().density; }

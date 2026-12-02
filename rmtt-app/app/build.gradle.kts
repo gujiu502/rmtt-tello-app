@@ -11,8 +11,8 @@ android {
         applicationId = "com.rmtt.controller"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 36
+        versionName = "1.35"
     }
 
     buildTypes {

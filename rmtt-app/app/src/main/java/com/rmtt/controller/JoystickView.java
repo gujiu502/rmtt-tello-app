@@ -26,28 +26,33 @@ public class JoystickView extends View {
         this.labelTop = labelTop;
         this.labelBottom = labelBottom;
         this.listener = l;
-        basePaint.setColor(0x5A2FA3D6); basePaint.setStyle(Paint.Style.FILL);
-        ringPaint.setColor(0x88FFFFFF); ringPaint.setStyle(Paint.Style.STROKE); ringPaint.setStrokeWidth(3f);
-        knobPaint.setColor(0xCCEAF6FF); knobPaint.setStyle(Paint.Style.FILL);
-        labelPaint.setColor(0xCCFFFFFF); labelPaint.setTextSize(30f); labelPaint.setTextAlign(Paint.Align.CENTER);
+        basePaint.setColor(0xdd142731); basePaint.setStyle(Paint.Style.FILL);
+        ringPaint.setColor(0xff7d929e); ringPaint.setStyle(Paint.Style.STROKE); ringPaint.setStrokeWidth(dp(1.5f));
+        knobPaint.setColor(0xffb7d0da); knobPaint.setStyle(Paint.Style.FILL);
+        labelPaint.setColor(0xffbed2db); labelPaint.setTextSize(dp(12)); labelPaint.setTextAlign(Paint.Align.CENTER);
     }
 
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
         centerX = w / 2f; centerY = h / 2f;
         knobX = centerX; knobY = centerY;
-        maxR = Math.min(w, h) / 2f - 8f;
+        maxR = Math.max(1, Math.min(w,h)/2f-dp(15));
     }
 
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         canvas.drawCircle(centerX, centerY, maxR, basePaint);
         canvas.drawCircle(centerX, centerY, maxR, ringPaint);
-        canvas.drawLine(centerX - maxR, centerY, centerX + maxR, centerY, ringPaint);
-        canvas.drawLine(centerX, centerY - maxR, centerX, centerY + maxR, ringPaint);
-        canvas.drawCircle(knobX, knobY, maxR * 0.38f, knobPaint);
-        canvas.drawText(labelTop, centerX, centerY - maxR * 1.18f, labelPaint);
-        canvas.drawText(labelBottom, centerX, centerY + maxR * 1.32f, labelPaint);
+        labelPaint.setTextAlign(Paint.Align.CENTER);
+        canvas.drawText("▴",centerX,centerY-maxR*.62f,labelPaint);
+        canvas.drawText("▾",centerX,centerY+maxR*.80f,labelPaint);
+        canvas.drawText("◂",centerX-maxR*.72f,centerY+dp(4),labelPaint);
+        canvas.drawText("▸",centerX+maxR*.72f,centerY+dp(4),labelPaint);
+        canvas.drawCircle(knobX,knobY,maxR*.34f,knobPaint);
+        canvas.drawText(labelTop,centerX,dp(12),labelPaint);
+        canvas.drawText(labelBottom,centerX,getHeight()-dp(2),labelPaint);
     }
+
+    private float dp(float v){return v*getResources().getDisplayMetrics().density;}
 
     @Override public boolean onTouchEvent(MotionEvent e) {
         switch (e.getActionMasked()) {

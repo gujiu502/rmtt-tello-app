@@ -28,8 +28,8 @@ import java.net.URL;
 public class Updater {
 
     /** 发版时同步递增：AndroidManifest versionCode/versionName + 仓库根 update.json */
-    public static final int VERSION_CODE = 35;
-    public static final String VERSION_NAME = "1.34";
+    public static final int VERSION_CODE = 36;
+    public static final String VERSION_NAME = "1.35";
 
     private static final String RAW_GITHUB = "https://raw.githubusercontent.com/gujiu502/rmtt-tello-app/main/";
     private static final String RAW_CDN = "https://cdn.jsdelivr.net/gh/gujiu502/rmtt-tello-app@main/";
@@ -66,42 +66,74 @@ public class Updater {
 
     /** silent=true 时静默检查（失败不提示）。 */
     public static void check(final Activity act, final boolean silent, final CheckCb extra) {
+        final AlertDialog checking;
+        if (silent) {
+            checking=null;
+        } else {
+            android.widget.LinearLayout row=new android.widget.LinearLayout(act);
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            float d=act.getResources().getDisplayMetrics().density;
+            int pad=(int)(18*d);
+            row.setPadding(pad,pad,pad,pad);
+            android.widget.ProgressBar spinner=new android.widget.ProgressBar(act);
+            row.addView(spinner,new android.widget.LinearLayout.LayoutParams(pad*2,pad*2));
+            android.widget.TextView label=new android.widget.TextView(act);
+            label.setText("正在读取版本资料…"); label.setPadding(pad,0,0,0);
+            row.addView(label);
+            checking=new AlertDialog.Builder(act).setTitle("检查更新").setView(row)
+                .setNegativeButton("取消",null).create();
+            showStatus(act,checking);
+        }
         new Thread(() -> {
-            String json = null;
-            String[] bases = {RAW_GITHUB, RELEASE_LATEST, RAW_CDN};
-            for (String base : bases) {
-                json = httpGet(base + "update.json", 5000);
-                if (json != null) break;
+            String json=null;
+            for(String base:new String[]{RAW_GITHUB,RELEASE_LATEST,RAW_CDN}) {
+                json=httpGet(base+"update.json",5000);
+                if(json!=null)break;
             }
-            final String j = json;
+            final String result=json;
             main.post(() -> {
-                if (j == null) {
-                    if (!silent) toast(act, "检查更新失败（网络不可达或源被墙）");
-                    return;
-                }
+                if(act.isFinishing() || act.isDestroyed() || (checking!=null && !checking.isShowing()))return;
+                if(checking!=null)checking.dismiss();
                 try {
-                    JSONObject jo = new JSONObject(j);
-                    int remoteCode = jo.optInt("versionCode", 0);
-                    String remoteName = jo.optString("versionName", "?");
-                    String notes = jo.optString("notes", "").replace("\\n", "\n");
-                    boolean avail = remoteCode > VERSION_CODE;
-                    if (avail) {
-                        new AlertDialog.Builder(act)
-                                .setTitle("发现新版本 v" + remoteName)
-                                .setMessage(notes + "\n\n当前 v" + VERSION_NAME + " → 最新 v" + remoteName)
-                                .setPositiveButton("立即更新", (d, w) ->
-                                        downloadAndInstall(act, jo.optString("apk", "RMTT-debug.apk"), true))
-                                .setNegativeButton("以后再说", null)
-                                .show();
-                    } else if (!silent) {
-                        toast(act, "已是最新版本 v" + VERSION_NAME);
+                    if(result==null)throw new IllegalStateException("offline");
+                    JSONObject meta=new JSONObject(result);
+                    int code=meta.optInt("versionCode",0);
+                    String name=meta.optString("versionName","?");
+                    String notes=meta.optString("notes","").replace("\\n","\n");
+                    if(code<=0)throw new IllegalStateException("invalid");
+                    boolean newer=code>VERSION_CODE;
+                    if(newer) {
+                        final String filename=meta.optString("apk","RMTT-debug.apk");
+                        if(!filename.matches("[A-Za-z0-9._-]+\\.apk"))throw new IllegalStateException("invalid asset");
+                        showStatus(act,new AlertDialog.Builder(act).setTitle("发现新版本 v"+name)
+                            .setMessage("当前 v"+VERSION_NAME+"  →  v"+name+"\n\n"+notes)
+                            .setPositiveButton("下载更新",(d,w) -> downloadAndInstall(act,filename,true))
+                            .setNegativeButton("取消",null).create());
+                    } else if(!silent) {
+                        showStatus(act,new AlertDialog.Builder(act).setTitle("已是最新版本")
+                            .setMessage("当前版本 v"+VERSION_NAME).setPositiveButton("确定",null).create());
                     }
-                    if (extra != null) extra.on(avail, remoteCode, remoteName, notes);
-                } catch (Exception e) {
-                    if (!silent) toast(act, "解析更新信息失败");
+                    if(extra!=null)extra.on(newer,code,name,notes);
+                } catch(Exception e) {
+                    if(!silent)showStatus(act,new AlertDialog.Builder(act).setTitle("更新失败")
+                        .setMessage("未能读取有效版本资料。现有版本不会被更改。")
+                        .setNegativeButton("关闭",null)
+                        .setPositiveButton("重试",(d,w) -> check(act,false,extra)).create());
                 }
             });
-        }, "update-check").start();
+        },"update-check").start();
+    }
+
+    private static void showStatus(Activity act, AlertDialog dialog) {
+        if(act.isFinishing() || act.isDestroyed())return;
+        dialog.show();
+        if(dialog.getWindow()!=null) {
+            android.graphics.drawable.GradientDrawable plate=new android.graphics.drawable.GradientDrawable();
+            float dp=act.getResources().getDisplayMetrics().density;
+            plate.setColor(0xff192733);plate.setCornerRadius(dp*9);plate.setStroke((int)dp,0xff3d5966);
+            dialog.getWindow().setBackgroundDrawable(plate);
+            dialog.getWindow().setLayout(Math.min((int)(500*dp),act.getResources().getDisplayMetrics().widthPixels-(int)(36*dp)),-2);
+        }
     }
 
     // ---------------------------------------------------------------- 下载 + 安装
@@ -137,7 +169,12 @@ public class Updater {
                             int status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
                             if (status == DownloadManager.STATUS_SUCCESSFUL) {
                                 c.close();
-                                install(act, dm.getUriForDownloadedFile(id));
+                                final Uri file=dm.getUriForDownloadedFile(id);
+                                if(file==null){toast(act,"找不到已下载的安装包");return;}
+                                showStatus(act,new AlertDialog.Builder(act).setTitle("安装更新")
+                                   .setMessage("下载完成。继续后由 Android 安装程序检查包名、签名和版本。")
+                                   .setNegativeButton("取消",null)
+                                   .setPositiveButton("继续安装",(dialog,which) -> install(act,file)).create());
                                 return;
                             }
                             if (status == DownloadManager.STATUS_FAILED) {

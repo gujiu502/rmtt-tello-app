@@ -7,11 +7,10 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.net.URLEncoder;
 
 /**
  * 日志上传：配置了 GitHub 令牌时直传 Issues（开发者可直接拉取），
- * 否则依次尝试 dpaste.org → paste.rs → catbox.moe 公共源。
+ * 不回退至任何公共粘贴源。
  */
 public class LogUploader {
 
@@ -34,10 +33,6 @@ public class LogUploader {
                 if (ghToken != null && !ghToken.trim().isEmpty()) {
                     url = githubIssue(ghToken.trim(), text);
                 }
-                if (url == null) url = dpaste(text);
-                if (url == null) url = pasteRs(data);
-                if (url == null) url = catbox(file);
-
                 final String u = (url == null || url.isEmpty()) ? null : url.trim();
                 android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
                 h.post(() -> cb.onResult(u));
@@ -86,80 +81,6 @@ public class LogUploader {
         } catch (Exception ignored) {
         } finally {
             if (c != null) try { c.disconnect(); } catch (Exception ignored2) {}
-        }
-        return null;   // 失败自动回退公共粘贴源
-    }
-
-    // ---- dpaste.org: 表单 content，返回 JSON 字符串带引号 ----
-    private static String dpaste(String text) {
-        try {
-            String body = "format=url&expiry_days=7&content=" + URLEncoder.encode(text, "UTF-8");
-            String resp = httpPostBody("https://dpaste.org/api/",
-                    body.getBytes("UTF-8"), "application/x-www-form-urlencoded");
-            if (resp != null) {
-                resp = resp.replace("\"", "").trim();
-                if (resp.startsWith("http")) return resp;
-            }
-        } catch (Exception ignored) {}
-        return null;
-    }
-
-    // ---- paste.rs: 原文 POST，返回纯文本 URL ----
-    private static String pasteRs(byte[] data) {
-        try {
-            String resp = httpPostBody("https://paste.rs/", data, "text/plain");
-            if (resp != null && resp.startsWith("http")) return resp.trim();
-        } catch (Exception ignored) {}
-        return null;
-    }
-
-    // ---- catbox.moe: multipart 文件上传，返回直链 ----
-    private static String catbox(File f) {
-        HttpURLConnection c = null;
-        try {
-            String boundary = "----RMTT" + System.currentTimeMillis();
-            c = (HttpURLConnection) new URL("https://catbox.moe/user/api.php").openConnection();
-            c.setConnectTimeout(6000);
-            c.setReadTimeout(20000);
-            c.setDoOutput(true);
-            c.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
-            OutputStream os = c.getOutputStream();
-            os.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"reqtype\"\r\n\r\nfileupload\r\n").getBytes("UTF-8"));
-            os.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"fileToUpload\"; filename=\"rmtt-log.txt\"\r\nContent-Type: text/plain\r\n\r\n").getBytes("UTF-8"));
-            os.write(readFile(f));
-            os.write(("\r\n--" + boundary + "--\r\n").getBytes("UTF-8"));
-            os.flush();
-            os.close();
-            int code = c.getResponseCode();
-            if (code / 100 == 2) {
-                String resp = readAll(c.getInputStream());
-                if (resp != null && resp.startsWith("http")) return resp.trim();
-            }
-        } catch (Exception ignored) {
-        } finally {
-            if (c != null) try { c.disconnect(); } catch (Exception ignored) {}
-        }
-        return null;
-    }
-
-    private static String httpPostBody(String urlStr, byte[] body, String contentType) {
-        HttpURLConnection c = null;
-        try {
-            c = (HttpURLConnection) new URL(urlStr).openConnection();
-            c.setConnectTimeout(6000);
-            c.setReadTimeout(20000);
-            c.setDoOutput(true);
-            c.setRequestProperty("Content-Type", contentType);
-            c.setRequestProperty("User-Agent", "RMTTApp-log");
-            OutputStream os = c.getOutputStream();
-            os.write(body);
-            os.flush();
-            os.close();
-            int code = c.getResponseCode();
-            if (code / 100 == 2) return readAll(c.getInputStream());
-        } catch (Exception ignored) {
-        } finally {
-            if (c != null) try { c.disconnect(); } catch (Exception ignored) {}
         }
         return null;
     }
